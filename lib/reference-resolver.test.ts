@@ -1,0 +1,71 @@
+import { describe, expect, test } from 'bun:test'
+import { resolveReferences } from './reference-resolver'
+import path from 'path'
+import { existsSync } from 'fs'
+
+describe('resolveReferences with clientReferences and local project media', () => {
+  test('resolves local disk files provided via clientReferences without Convex', async () => {
+    const testLocalFile = '/uploads/ref-1790927431998-h3gicm.jpeg'
+    const diskPath = path.resolve(process.cwd(), 'public', 'uploads', 'ref-1790927431998-h3gicm.jpeg')
+    expect(existsSync(diskPath)).toBe(true)
+
+    const result = await resolveReferences(['ENV_EARTH_ORBIT_V1'], {
+      limit: 5,
+      byteBudget: 20 * 1024 * 1024,
+      convexUrl: undefined,
+      clientReferences: [
+        {
+          tag: 'ENV_EARTH_ORBIT_V1',
+          url: testLocalFile,
+          label: 'Earth Orbit Beam Impact H1',
+          mimeType: 'image/jpeg',
+        },
+      ],
+    })
+
+    expect(result.applied).toEqual(['ENV_EARTH_ORBIT_V1'])
+    expect(result.missing).toEqual([])
+    expect(result.references.length).toBe(1)
+    expect(result.references[0].tag).toBe('ENV_EARTH_ORBIT_V1')
+    expect(result.references[0].mimeType).toBe('image/jpeg')
+    expect(result.references[0].data.length).toBeGreaterThan(100)
+    expect(result.references[0].size).toBeGreaterThan(0)
+  })
+
+  test('resolves dataUrl references provided via clientReferences', async () => {
+    const sampleBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    const dataUrl = `data:image/png;base64,${sampleBase64}`
+
+    const result = await resolveReferences(['WARRIOR_V1'], {
+      limit: 5,
+      byteBudget: 20 * 1024 * 1024,
+      convexUrl: undefined,
+      clientReferences: [
+        {
+          tag: 'WARRIOR_V1',
+          url: dataUrl,
+          label: 'Warrior Concept',
+          mimeType: 'image/png',
+        },
+      ],
+    })
+
+    expect(result.applied).toEqual(['WARRIOR_V1'])
+    expect(result.references.length).toBe(1)
+    expect(result.references[0].tag).toBe('WARRIOR_V1')
+    expect(result.references[0].data).toBe(sampleBase64)
+  })
+
+  test('marks tags as missing if neither Convex nor clientReferences has them', async () => {
+    const result = await resolveReferences(['NONEXISTENT_TAG'], {
+      limit: 5,
+      byteBudget: 20 * 1024 * 1024,
+      convexUrl: undefined,
+      clientReferences: [],
+    })
+
+    expect(result.applied).toEqual([])
+    expect(result.missing).toEqual(['NONEXISTENT_TAG'])
+    expect(result.references.length).toBe(0)
+  })
+})

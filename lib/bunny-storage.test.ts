@@ -1,0 +1,116 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  bunnyPathFromPublicUrl,
+  bunnyPublicUrl,
+  deleteFromBunny,
+  getBunnyStorageConfig,
+  normalizeBunnyPath,
+  uploadToBunny,
+  type BunnyStorageConfig,
+} from './bunny-storage'
+
+const config: BunnyStorageConfig = {
+  storageZone: 'studio-zone',
+  accessKey: 'test-secret',
+  storageHostname: 'ny.storage.bunnycdn.com',
+  pullZoneUrl: 'https://studio-cdn.example.test/media',
+}
+
+describe('Bunny configuration and paths', () => {
+  test('reads and normalizes configuration', () => {
+    expect(
+      getBunnyStorageConfig({
+        BUNNY_STORAGE_ZONE: ' zone ',
+        BUNNY_STORAGE_ACCESS_KEY: ' key ',
+        BUNNY_PULL_ZONE_URL: 'https://cdn.example.test/',
+        BUNNY_STORAGE_HOSTNAME: 'https://uk.storage.bunnycdn.com/',
+      } as NodeJS.ProcessEnv)
+    ).toEqual({
+      storageZone: 'zone',
+      accessKey: 'key',
+      pullZoneUrl: 'https://cdn.example.test',
+      storageHostname: 'uk.storage.bunnycdn.com',
+    })
+  })
+
+  test('requires credentials and official HTTPS hostnames', () => {
+    expect(() => getBunnyStorageConfig({})).toThrow('not configured')
+    expect(() =>
+      getBunnyStorageConfig({
+        BUNNY_STORAGE_ZONE: 'z',
+        BUNNY_STORAGE_ACCESS_KEY: 'k',
+        BUNNY_PULL_ZONE_URL: 'http://cdn.example.test',
+      } as NodeJS.ProcessEnv)
+    ).toThrow('must use HTTPS')
+    expect(() =>
+      getBunnyStorageConfig({
+        BUNNY_STORAGE_ZONE: 'z',
+        BUNNY_STORAGE_ACCESS_KEY: 'k',
+        BUNNY_PULL_ZONE_URL: 'https://cdn.example.test',
+        BUNNY_STORAGE_HOSTNAME: 'attacker.example.test',
+      } as NodeJS.ProcessEnv)
+    ).toThrow('official Bunny')
+  })
+
+  test('normalizes safe paths and rejects traversal', () => {
+    expect(normalizeBunnyPath('/gemini/generated/a.png/')).toBe('gemini/generated/a.png')
+    for (const bad of ['', '../secret', 'x/../secret', 'x\\secret', 'x?a=1', 'x//y']) {
+      expect(() => normalizeBunnyPath(bad)).toThrow('Invalid Bunny object path')
+    }
+  })
+
+  test('builds and parses pull-zone URLs including a base path', () => {
+    const url = bunnyPublicUrl('gemini/generated/my image.png', config)
+    expect(url).toBe('https://studio-cdn.example.test/media/gemini/generated/my%20image.png')
+    expect(bunnyPathFromPublicUrl(url, config)).toBe('gemini/generated/my image.png')
+    expect(bunnyPathFromPublicUrl('https://evil.example.test/media/gemini/a.png', config)).toBeNull()
+    expect(bunnyPathFromPublicUrl('https://studio-cdn.example.test/other/a.png', config)).toBeNull()
+  })
+})
+
+describe('Bunny HTTP requests', () => {
+  test('uploads raw bytes with access key and uppercase SHA256 checksum', async () => {
+    const calls: Array<{ input: string; init: RequestInit }> = []
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ input: String(input), init: init ?? {} })
+      return new Response('', { status: 201 })
+    }) as typeof fetch
+    const bytes = new TextEncoder().encode('hello')
+    const result = await uploadToBunny(bytes, 'gemini/generated/test.png', 'image/png', { config, fetchImpl })
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0].input).toBe('https://ny.storage.bunnycdn.com/studio-zone/gemini/generated/test.png')
+    expect(calls[0].init.method).toBe('PUT')
+    expect(calls[0].init.headers).toEqual({
+      AccessKey: 'test-secret',
+      'Content-Type': 'image/png',
+      Checksum: '2CF24DBA5FB0A30E26E83B2AC5B9E29E1B161E5C1FA7425E73043362938B9824',
+    })
+    expect(new Uint8Array(calls[0].init.body as ArrayBufferLike)).toEqual(bytes)
+    expect(result).toEqual({
+      path: 'gemini/generated/test.png',
+      url: 'https://studio-cdn.example.test/media/gemini/generated/test.png',
+      checksum: '2CF24DBA5FB0A30E26E83B2AC5B9E29E1B161E5C1FA7425E73043362938B9824',
+      size: 5,
+    })
+  })
+
+  test('deletes by canonical path and treats 404 as already deleted', async () => {
+    const calls: string[] = []
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push(`${init?.method} ${String(input)}`)
+      return new Response('', { status: 404 })
+    }) as typeof fetch
+    await deleteFromBunny('gemini/generated/test.png', { config, fetchImpl })
+    expect(calls).toEqual(['DELETE https://ny.storage.bunnycdn.com/studio-zone/gemini/generated/test.png'])
+  })
+
+  test('surfaces upload and delete failures without leaking the access key', async () => {
+    const uploadFetch = (async () => new Response('bad region', { status: 401 })) as typeof fetch
+    await expect(uploadToBunny(new Uint8Array([1]), 'x/a.png', 'image/png', { config, fetchImpl: uploadFetch })).rejects.toThrow(
+      'Bunny upload failed (HTTP 401): bad region'
+    )
+    const deleteFetch = (async () => new Response('blocked', { status: 500 })) as typeof fetch
+    await expect(deleteFromBunny('x/a.png', { config, fetchImpl: deleteFetch })).rejects.toThrow('Bunny delete failed (HTTP 500): blocked')
+  })
+})
