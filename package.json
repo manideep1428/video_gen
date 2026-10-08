@@ -7,7 +7,7 @@
     "dev": "bun --bun next dev",
     "build": "bun --bun next build",
     "start": "bun --bun next start",
-    "test": "bun test"
+    "test": "bun --env-file=.env.local test"
   },
   "dependencies": {
     "@ai-sdk/react": "^4.0.114",

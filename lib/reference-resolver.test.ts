@@ -1,12 +1,21 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, test, beforeAll } from 'bun:test'
 import { resolveReferences } from './reference-resolver'
 import path from 'path'
-import { existsSync } from 'fs'
+import { existsSync, mkdirSync, writeFileSync } from 'fs'
 
 describe('resolveReferences with clientReferences and local project media', () => {
+  const diskPath = path.resolve(process.cwd(), 'public', 'uploads', 'ref-1790927431998-h3gicm.jpeg')
+
+  beforeAll(() => {
+    const dir = path.dirname(diskPath)
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    if (!existsSync(diskPath)) {
+      writeFileSync(diskPath, Buffer.from('fake-jpeg-data-for-testing-only-1234567890'.repeat(10)))
+    }
+  })
+
   test('resolves local disk files provided via clientReferences without Convex', async () => {
     const testLocalFile = '/uploads/ref-1790927431998-h3gicm.jpeg'
-    const diskPath = path.resolve(process.cwd(), 'public', 'uploads', 'ref-1790927431998-h3gicm.jpeg')
     expect(existsSync(diskPath)).toBe(true)
 
     const result = await resolveReferences(['ENV_EARTH_ORBIT_V1'], {

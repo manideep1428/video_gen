@@ -783,6 +783,127 @@ export default function Page() {
     )
   }
 
+  const [isSyncingBunny, setIsSyncingBunny] = useState(false)
+
+  async function handleSyncBunny() {
+    setIsSyncingBunny(true)
+    try {
+      // 1. Sync references from Bunny into Convex
+      try {
+        await fetch('/api/bunny', { method: 'POST' })
+      } catch (postErr) {
+        console.warn('Bunny reference sync to Convex notice:', postErr)
+      }
+
+      // 2. Fetch full inventory of uploaded & generated items on Bunny
+      const listRes = await fetch('/api/bunny')
+      const listData = await listRes.json()
+
+      if (listData?.success) {
+        const incoming: ProjectMediaItem[] = []
+
+        // Episode frames
+        for (const f of listData.frames || []) {
+          incoming.push({
+            id: f.id,
+            projectId: 'proj-earth-reborn',
+            kind: 'image',
+            url: f.url,
+            name: f.name,
+            prompt: f.prompt,
+            modelId: 'gemini-3.1-flash-image',
+            modelName: 'Gemini 3.1 Flash Image',
+            aspectRatio: '16:9',
+            resolution: '2K',
+            tag: f.tag,
+            folder: f.folder || 'Scene Sequences',
+            storageProvider: 'bunny',
+            createdAt: f.dateCreated ? new Date(f.dateCreated).getTime() : 1774000000000,
+          })
+        }
+
+        // Episode videos
+        for (const v of listData.videos || []) {
+          incoming.push({
+            id: v.id,
+            projectId: 'proj-earth-reborn',
+            kind: 'video',
+            url: v.url,
+            name: v.name,
+            prompt: v.prompt,
+            modelId: 'gemini-omni-1.1-flash-preview',
+            modelName: 'Gemini Omni Flash 1.1',
+            aspectRatio: '16:9',
+            resolution: '720p',
+            duration: '4s',
+            tag: v.tag,
+            folder: v.folder || 'Scene Sequences',
+            storageProvider: 'bunny',
+            createdAt: v.dateCreated ? new Date(v.dateCreated).getTime() : 1774000000000,
+          })
+        }
+
+        // Generated items on Bunny
+        for (const g of listData.generated || []) {
+          incoming.push({
+            id: g.id,
+            projectId: activeProject.id,
+            kind: g.kind,
+            url: g.url,
+            name: g.name,
+            prompt: g.prompt,
+            modelId: g.modelId,
+            modelName: g.modelName,
+            aspectRatio: '1:1',
+            resolution: '1K',
+            folder: g.folder || 'R&D Experiments',
+            storageProvider: 'bunny',
+            createdAt: g.dateCreated ? new Date(g.dateCreated).getTime() : Date.now(),
+          })
+        }
+
+        // User uploads on Bunny
+        for (const u of listData.uploads || []) {
+          incoming.push({
+            id: u.id,
+            projectId: activeProject.id,
+            kind: u.kind,
+            url: u.url,
+            name: u.name,
+            prompt: 'Uploaded file from Bunny Storage.',
+            modelId: 'upload',
+            modelName: 'User Upload',
+            folder: u.folder || 'Uploaded Media',
+            storageProvider: 'bunny',
+            createdAt: u.dateCreated ? new Date(u.dateCreated).getTime() : Date.now(),
+          })
+        }
+
+        for (const item of incoming) {
+          addProjectMediaItem(item)
+        }
+
+        setProjectMedia(loadProjectMediaFromStorage(activeProject.id))
+        setCopyNotice(
+          `Connected Bunny Storage: ${listData.totalFiles} items synced (${listData.counts?.references ?? 0} references)!`
+        )
+      }
+    } catch (err) {
+      console.error('Bunny sync error:', err)
+      setCopyNotice('Bunny sync notice: check console for details')
+    } finally {
+      setIsSyncingBunny(false)
+    }
+  }
+
+  // Auto-sync Bunny references & files on load
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void handleSyncBunny()
+    }, 1200)
+    return () => clearTimeout(timer)
+  }, [])
+
   const tagLookupPending =
     promptTags.length > 0 && (referenceLibrary === undefined || lookupTagKey !== promptTagKey || tagLookup === undefined)
   const missingPromptTags = tagLookupPending ? [] : promptTags.filter((tag) => !referencesByTag.has(tag))
@@ -2285,6 +2406,8 @@ export default function Page() {
         onToggleSidebar={() => setIsSidebarOpen((v) => !v)}
         onToggleParams={() => setIsParamsOpen((v) => !v)}
         isParamsOpen={isParamsOpen}
+        onSyncBunny={handleSyncBunny}
+        isSyncingBunny={isSyncingBunny}
       />
 
       <div className="flex flex-1 min-h-0 w-full overflow-hidden">

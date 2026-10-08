@@ -19,6 +19,8 @@ import {
   History,
   Sliders,
   FolderTree,
+  RefreshCw,
+  Cloud,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Project } from './project-types'
@@ -45,6 +47,8 @@ interface ProjectHeaderProps {
   isSidebarOpen?: boolean
   onToggleParams?: () => void
   isParamsOpen?: boolean
+  onSyncBunny?: () => void
+  isSyncingBunny?: boolean
 }
 
 export function ProjectHeader({
@@ -65,6 +69,8 @@ export function ProjectHeader({
   isSidebarOpen,
   onToggleParams,
   isParamsOpen,
+  onSyncBunny,
+  isSyncingBunny,
 }: ProjectHeaderProps) {
   const isDark = theme === 'dark'
   const [dropdownOpen, setDropdownOpen] = useState(false)
@@ -396,8 +402,27 @@ export function ProjectHeader({
           </div>
         </nav>
 
-        {/* Right: Quick actions (Sessions History, Inspector, Theme) */}
+        {/* Right: Quick actions (Bunny CDN, Sessions History, Inspector, Theme) */}
         <div className="flex items-center gap-1.5">
+          {onSyncBunny && (
+            <button
+              type="button"
+              onClick={onSyncBunny}
+              disabled={isSyncingBunny}
+              className={cn(
+                'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all',
+                isDark
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
+                  : 'border-emerald-600/30 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+              )}
+              title="Bunny CDN Storage (gemini-ideas) — Click to sync uploaded and generated assets"
+            >
+              <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="hidden sm:inline">Bunny CDN</span>
+              <RefreshCw className={cn('size-3', isSyncingBunny && 'animate-spin')} />
+            </button>
+          )}
+
           {onToggleSidebar && (
             <button
               type="button"

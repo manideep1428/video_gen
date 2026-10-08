@@ -2,7 +2,7 @@ import { GoogleGenAI } from '@google/genai'
 import { writeFileSync, existsSync, mkdirSync, readFileSync } from 'fs'
 import path from 'path'
 import { NextResponse } from 'next/server'
-import { uploadGeneratedImage } from '@/lib/bunny-storage'
+import { uploadGeneratedImage, uploadGeneratedVideo } from '@/lib/bunny-storage'
 import { resolveReferences, type ReferenceResolution } from '@/lib/reference-resolver'
 import {
   MAX_INLINE_REQUEST_BYTES,
@@ -97,16 +97,44 @@ const CURATED_VIDEOS = [
   'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
 ]
 
-function extractOmniVideoUrl(interaction: any): string | undefined {
-  if (interaction?.output_video?.data) {
+async function persistGeneratedVideo(bytes: Buffer): Promise<{
+  url: string
+  provider: 'bunny' | 'local'
+  bunnyPath?: string
+  warning?: string
+}> {
+  let localUrl = ''
+  try {
     const genDir = path.join(process.cwd(), 'public', 'generated')
     if (!existsSync(genDir)) mkdirSync(genDir, { recursive: true })
     const filename = `omni-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.mp4`
-    writeFileSync(path.join(genDir, filename), Buffer.from(interaction.output_video.data, 'base64'))
-    return `/generated/${filename}`
+    writeFileSync(path.join(genDir, filename), bytes)
+    localUrl = `/generated/${filename}`
+  } catch (err) {
+    console.warn('Local video backup notice:', err)
+  }
+
+  try {
+    const uploaded = await uploadGeneratedVideo(new Uint8Array(bytes), 'video/mp4')
+    return { url: uploaded.url, provider: 'bunny', bunnyPath: uploaded.path }
+  } catch (error) {
+    console.error('Bunny generated-video upload failed; saved locally instead:', error)
+    return {
+      url: localUrl || `/generated/omni-fallback.mp4`,
+      provider: 'local',
+      warning: error instanceof Error ? `Bunny unavailable: ${error.message}` : 'Bunny unavailable; video saved locally.',
+    }
+  }
+}
+
+async function extractOmniVideoMedia(
+  interaction: any
+): Promise<{ url: string; provider: 'bunny' | 'local'; bunnyPath?: string } | undefined> {
+  if (interaction?.output_video?.data) {
+    return await persistGeneratedVideo(Buffer.from(interaction.output_video.data, 'base64'))
   }
   if (interaction?.output_video?.uri) {
-    return interaction.output_video.uri
+    return { url: interaction.output_video.uri, provider: 'local' }
   }
 
   if (interaction?.steps) {
@@ -115,14 +143,10 @@ function extractOmniVideoUrl(interaction: any): string | undefined {
         for (const part of step.content) {
           if (part.type === 'video') {
             if (part.data) {
-              const genDir = path.join(process.cwd(), 'public', 'generated')
-              if (!existsSync(genDir)) mkdirSync(genDir, { recursive: true })
-              const filename = `omni-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.mp4`
-              writeFileSync(path.join(genDir, filename), Buffer.from(part.data, 'base64'))
-              return `/generated/${filename}`
+              return await persistGeneratedVideo(Buffer.from(part.data, 'base64'))
             }
             if (part.uri) {
-              return part.uri
+              return { url: part.uri, provider: 'local' }
             }
           }
         }
@@ -831,17 +855,25 @@ export async function POST(request: Request) {
         }
       }
 
-      const validVideos: Array<{ url: string; interactionId?: string; model?: string }> = []
+      const validVideos: Array<{
+        url: string
+        interactionId?: string
+        model?: string
+        provider?: 'bunny' | 'local'
+        bunnyPath?: string
+      }> = []
       let generatedText = ''
 
       for (const inter of interactions) {
         if (!inter) continue
-        const videoUrl = extractOmniVideoUrl(inter)
-        if (videoUrl) {
+        const videoMedia = await extractOmniVideoMedia(inter)
+        if (videoMedia?.url) {
           validVideos.push({
-            url: videoUrl,
+            url: videoMedia.url,
             interactionId: inter.id,
             model: inter.model || candidateModels[0] || 'gemini-omni-1.1-flash-preview',
+            provider: videoMedia.provider,
+            bunnyPath: videoMedia.bunnyPath,
           })
         }
         const text = extractOmniText(inter)
@@ -885,7 +917,7 @@ export async function POST(request: Request) {
         return NextResponse.json({
           text:
             generatedText ||
-            `🎬 **Gemini Omni Flash Video${outputHeader}**\n\n• **Prompt:** "${prompt}"\n• **Outputs:** ${validVideos.length} take${validVideos.length > 1 ? 's' : ''}\n• **Resolution:** ${videoResolution}\n• **Aspect Ratio:** ${omniAspectRatio}\n• **Model:** gemini-omni-1.1-flash\n\n*Cinematic motion sequence synthesized directly via Google Gemini Omni Interactions API.*`,
+            `🎬 **Gemini Omni Flash Video${outputHeader}**\n\n• **Prompt:** "${prompt}"\n• **Outputs:** ${validVideos.length} take${validVideos.length > 1 ? 's' : ''}\n• **Resolution:** ${videoResolution}\n• **Aspect Ratio:** ${omniAspectRatio}\n• **Model:** gemini-omni-1.1-flash\n• **Storage:** ${validVideos[0].provider === 'bunny' ? 'Bunny CDN' : 'Local fallback'}\n\n*Cinematic motion sequence synthesized directly via Google Gemini Omni Interactions API.*`,
           mediaUrl: validVideos[0].url,
           mediaUrls: validVideos.map((v) => v.url),
           mediaItems: validVideos.map((v, idx) => ({
@@ -893,10 +925,14 @@ export async function POST(request: Request) {
             url: v.url,
             kind: 'Video',
             interactionId: v.interactionId,
+            storageProvider: v.provider,
+            bunnyPath: v.bunnyPath,
             index: idx + 1,
           })),
           outputCount: validVideos.length,
           mediaKind: 'Video',
+          storageProvider: validVideos[0].provider,
+          bunnyPath: validVideos[0].bunnyPath,
           aspectRatio: omniAspectRatio,
           resolution: videoResolution,
           interactionId: validVideos[0].interactionId,

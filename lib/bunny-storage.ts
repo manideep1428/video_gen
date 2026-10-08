@@ -169,3 +169,107 @@ export async function downloadFromBunny(
     contentType: response.headers.get('content-type')?.split(';')[0] || 'application/octet-stream',
   }
 }
+
+export function generatedVideoPath(extension = 'mp4', now = new Date()): string {
+  const cleanExtension = extension.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4'
+  const year = now.getUTCFullYear()
+  const month = String(now.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(now.getUTCDate()).padStart(2, '0')
+  return `gemini/generated/${year}/${month}/${day}/${Date.now()}-${randomUUID()}.${cleanExtension}`
+}
+
+export async function uploadGeneratedVideo(
+  bytes: Uint8Array,
+  contentType = 'video/mp4',
+  options: BunnyRequestOptions = {}
+) {
+  const extension = contentType.includes('webm') ? 'webm' : contentType.includes('quicktime') ? 'mov' : 'mp4'
+  return await uploadToBunny(bytes, generatedVideoPath(extension), contentType, options)
+}
+
+export function uploadedFilePath(fileName: string, now = new Date()): string {
+  const extMatch = fileName.match(/\.([a-zA-Z0-9]+)$/)
+  const rawExt = extMatch ? extMatch[1].toLowerCase() : 'bin'
+  const cleanExt = rawExt.replace(/[^a-z0-9]/g, '') || 'bin'
+  const baseName = fileName.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 50) || 'upload'
+  const year = now.getUTCFullYear()
+  const month = String(now.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(now.getUTCDate()).padStart(2, '0')
+  return `gemini/uploads/${year}/${month}/${day}/${Date.now()}-${baseName}.${cleanExt}`
+}
+
+export async function uploadUploadedFile(
+  bytes: Uint8Array,
+  fileName: string,
+  contentType = 'application/octet-stream',
+  options: BunnyRequestOptions = {}
+) {
+  const targetPath = uploadedFilePath(fileName)
+  return await uploadToBunny(bytes, targetPath, contentType, options)
+}
+
+export interface BunnyObjectInfo {
+  name: string
+  path: string
+  url: string
+  isDirectory: boolean
+  size: number
+  dateCreated: string
+}
+
+export async function listBunnyDirectory(
+  dirPath = '',
+  options: BunnyRequestOptions = {}
+): Promise<BunnyObjectInfo[]> {
+  const config = options.config ?? getBunnyStorageConfig()
+  const cleanPath = dirPath.trim().replace(/^\/+|\/+$/g, '')
+  const listEndpoint = cleanPath
+    ? `https://${config.storageHostname}/${encodeURIComponent(config.storageZone)}/${cleanPath}/`
+    : `https://${config.storageHostname}/${encodeURIComponent(config.storageZone)}/`
+
+  const response = await (options.fetchImpl ?? fetch)(listEndpoint, {
+    method: 'GET',
+    headers: { AccessKey: config.accessKey },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  })
+
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => '')).slice(0, 300)
+    throw new Error(`Bunny directory list failed (HTTP ${response.status})${detail ? `: ${detail}` : ''}`)
+  }
+
+  const items = (await response.json()) as any[]
+  if (!Array.isArray(items)) return []
+
+  return items.map((item) => {
+    const objectPath = cleanPath ? `${cleanPath}/${item.ObjectName}` : item.ObjectName
+    return {
+      name: item.ObjectName,
+      path: objectPath,
+      url: item.IsDirectory ? '' : bunnyPublicUrl(objectPath, config),
+      isDirectory: Boolean(item.IsDirectory),
+      size: Number(item.Length || 0),
+      dateCreated: item.DateCreated || '',
+    }
+  })
+}
+
+export async function listAllBunnyFiles(
+  prefix = '',
+  options: BunnyRequestOptions = {}
+): Promise<BunnyObjectInfo[]> {
+  const allFiles: BunnyObjectInfo[] = []
+  async function crawl(dir: string) {
+    const entries = await listBunnyDirectory(dir, options)
+    for (const entry of entries) {
+      if (entry.isDirectory) {
+        await crawl(entry.path)
+      } else {
+        allFiles.push(entry)
+      }
+    }
+  }
+  await crawl(prefix)
+  return allFiles
+}
+

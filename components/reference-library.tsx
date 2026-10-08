@@ -449,6 +449,7 @@ export function ReferenceUploadDialog({
   const p = palette(theme)
   const generateUploadUrl = useMutation(api.references.generateUploadUrl)
   const saveReference = useMutation(api.references.save)
+  const saveBunnyReference = useMutation(api.references.saveBunny)
   const [rows, setRows] = useState<UploadRow[]>([])
   const [isUploading, setIsUploading] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
@@ -509,17 +510,54 @@ export function ReferenceUploadDialog({
     for (const row of pending) {
       updateRow(row.id, { status: 'uploading', error: undefined })
       try {
-        const uploadUrl = await generateUploadUrl()
-        const response = await fetch(uploadUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': row.file.type },
-          body: row.file,
-        })
-        if (!response.ok) throw new Error(`Upload failed (HTTP ${response.status})`)
-        const { storageId } = await response.json()
-        const result = await saveReference({ tag: row.tag, label: row.label.trim() || undefined, storageId })
-        saved.push(result.tag)
-        updateRow(row.id, { status: 'done', tag: result.tag })
+        let savedTag = ''
+        let bunnySuccess = false
+
+        // 1. Primary path: Upload to Bunny CDN via /api/upload
+        try {
+          const formData = new FormData()
+          formData.append('file', row.file)
+          formData.append('mode', 'image')
+          formData.append('chatId', 'references')
+
+          const upRes = await fetch('/api/upload', {
+            method: 'POST',
+            body: formData,
+          })
+          const upData = await upRes.json()
+          if (upRes.ok && upData.url && upData.bunnyPath) {
+            const result = await saveBunnyReference({
+              tag: row.tag,
+              label: row.label.trim() || undefined,
+              externalUrl: upData.url,
+              bunnyPath: upData.bunnyPath,
+              mimeType: row.file.type || 'image/png',
+              size: row.file.size,
+              source: 'upload',
+            })
+            savedTag = result.tag
+            bunnySuccess = true
+          }
+        } catch (bunnyErr) {
+          console.warn('Bunny reference upload attempt fallback notice:', bunnyErr)
+        }
+
+        // 2. Fallback path: Legacy Convex direct storage
+        if (!bunnySuccess) {
+          const uploadUrl = await generateUploadUrl()
+          const response = await fetch(uploadUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': row.file.type },
+            body: row.file,
+          })
+          if (!response.ok) throw new Error(`Upload failed (HTTP ${response.status})`)
+          const { storageId } = await response.json()
+          const result = await saveReference({ tag: row.tag, label: row.label.trim() || undefined, storageId })
+          savedTag = result.tag
+        }
+
+        saved.push(savedTag)
+        updateRow(row.id, { status: 'done', tag: savedTag })
       } catch (err) {
         failed++
         updateRow(row.id, { status: 'error', error: errorMessage(err) })

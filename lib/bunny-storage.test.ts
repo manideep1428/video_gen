@@ -113,4 +113,46 @@ describe('Bunny HTTP requests', () => {
     const deleteFetch = (async () => new Response('blocked', { status: 500 })) as typeof fetch
     await expect(deleteFromBunny('x/a.png', { config, fetchImpl: deleteFetch })).rejects.toThrow('Bunny delete failed (HTTP 500): blocked')
   })
+
+  test('uploads generated video and uploaded file with proper paths', async () => {
+    const fetchImpl = (async () => new Response('', { status: 201 })) as typeof fetch
+    const { uploadGeneratedVideo, uploadUploadedFile } = await import('./bunny-storage')
+
+    const videoRes = await uploadGeneratedVideo(new Uint8Array([1, 2, 3]), 'video/mp4', { config, fetchImpl })
+    expect(videoRes.path).toMatch(/^gemini\/generated\/\d{4}\/\d{2}\/\d{2}\/.+\.mp4$/)
+    expect(videoRes.url).toContain('.mp4')
+
+    const fileRes = await uploadUploadedFile(new Uint8Array([4, 5, 6]), 'my test image.jpeg', 'image/jpeg', { config, fetchImpl })
+    expect(fileRes.path).toMatch(/^gemini\/uploads\/\d{4}\/\d{2}\/\d{2}\/.+my_test_image\.jpeg$/)
+    expect(fileRes.url).toContain('gemini/uploads')
+  })
+
+  test('lists bunny directory objects correctly', async () => {
+    const fakeItems = [
+      { ObjectName: 'frames', IsDirectory: true, Length: 0, DateCreated: '2026-10-02' },
+      { ObjectName: 'H1.png', IsDirectory: false, Length: 1234, DateCreated: '2026-10-02' },
+    ]
+    const fetchImpl = (async () => new Response(JSON.stringify(fakeItems), { status: 200 })) as typeof fetch
+    const { listBunnyDirectory } = await import('./bunny-storage')
+
+    const items = await listBunnyDirectory('earth-reborn', { config, fetchImpl })
+    expect(items).toHaveLength(2)
+    expect(items[0]).toEqual({
+      name: 'frames',
+      path: 'earth-reborn/frames',
+      url: '',
+      isDirectory: true,
+      size: 0,
+      dateCreated: '2026-10-02',
+    })
+    expect(items[1]).toEqual({
+      name: 'H1.png',
+      path: 'earth-reborn/H1.png',
+      url: 'https://studio-cdn.example.test/media/earth-reborn/H1.png',
+      isDirectory: false,
+      size: 1234,
+      dateCreated: '2026-10-02',
+    })
+  })
 })
+

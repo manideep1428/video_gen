@@ -92,12 +92,32 @@ export async function POST(request: Request) {
     const targetFilePath = path.join(uploadsDir, safeName)
 
     writeFileSync(targetFilePath, buffer)
-
     const publicUrl = `/uploads/${safeName}`
+
+    let finalUrl = publicUrl
+    let provider: 'bunny' | 'local' = 'local'
+    let bunnyPath: string | undefined = undefined
+    let storageWarning: string | undefined = undefined
+
+    try {
+      const { uploadUploadedFile } = await import('@/lib/bunny-storage')
+      const uploaded = await uploadUploadedFile(new Uint8Array(buffer), fileName || safeName, mimeType)
+      finalUrl = uploaded.url
+      provider = 'bunny'
+      bunnyPath = uploaded.path
+    } catch (bunnyErr: any) {
+      console.warn('Bunny upload notice (falling back to local file):', bunnyErr?.message || bunnyErr)
+      storageWarning = bunnyErr instanceof Error ? bunnyErr.message : 'Saved to local storage fallback'
+    }
 
     return NextResponse.json({
       success: true,
-      url: publicUrl,
+      url: finalUrl,
+      localUrl: publicUrl,
+      provider,
+      storageProvider: provider,
+      bunnyPath,
+      storageWarning,
       name: fileName,
       kind,
       mimeType,
