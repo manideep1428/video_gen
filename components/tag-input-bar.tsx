@@ -235,6 +235,7 @@ export function TagAutocompletePopup({
           <button
             key={item._id}
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => onSelectTag(item.tag)}
             className={cn(
               'flex items-center gap-2 w-full text-left p-1.5 rounded-lg text-xs transition-colors group',

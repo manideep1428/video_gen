@@ -44,6 +44,15 @@ mock.module('@/lib/bunny-storage', () => ({
       size: bytes.byteLength,
     }
   },
+  uploadGeneratedVideo: async (bytes: Uint8Array, contentType: string) => {
+    bunnyUploadCalls.push({ bytes, contentType })
+    return {
+      path: 'gemini/generated/2026/10/01/mock.mp4',
+      url: 'https://cdn.example.test/gemini/generated/2026/10/01/mock.mp4',
+      checksum: 'B'.repeat(64),
+      size: bytes.byteLength,
+    }
+  },
 }))
 
 mock.module('@/lib/reference-resolver', () => ({
@@ -312,6 +321,39 @@ describe('/api/chat credentials segregation (video JSON vs image API key)', () =
     expect(payload.generation_config?.video_config?.task).toBeUndefined()
   })
 
+  test('standalone extend task strictly requires exactly one input video and passes task: extend', async () => {
+    interactionCreateCalls.length = 0
+    await post({
+      prompt: 'Extend this scene by 10 seconds seamlessly',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      task: 'extend',
+      attachments: [
+        { name: 'source.mp4', kind: 'Video', mimeType: 'video/mp4', dataUrl: 'data:video/mp4;base64,VklERU8=' },
+      ],
+    })
+    const payload = interactionCreateCalls[0]
+    expect(payload.previous_interaction_id).toBeUndefined()
+    expect(payload.generation_config?.video_config?.task).toBe('extend')
+    expect(payload.input.length).toBe(2)
+    expect(payload.input[0].type).toBe('video')
+    expect(payload.input[1].type).toBe('text')
+  })
+
+  test('standalone extend task returns 400 error when zero videos are attached', async () => {
+    interactionCreateCalls.length = 0
+    const res = await post({
+      prompt: 'Extend this scene by 10 seconds seamlessly',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      task: 'extend',
+      attachments: [],
+    })
+    expect(res.status).toBe(400)
+    const data = await res.json()
+    expect(data.error).toContain('Exactly one input video is required for extend task')
+  })
+
   test('supports generating 4 image outputs when outputCount is 4 as in documentation', async () => {
     generateContentCalls.length = 0
     generatedParts = [{ inlineData: { data: 'aW1hZ2VkYXRh', mimeType: 'image/png' } }]
@@ -385,6 +427,103 @@ describe('/api/chat credentials segregation (video JSON vs image API key)', () =
     const contents = generateContentCalls[0].contents
     expect(contents).toContain('Reference image 1 for @XERATH_V1 (Emperor):')
     expect(contents.some((c: any) => c.inlineData?.data === 'UkVGMQ==')).toBe(true)
+  })
+
+  test('prepends systemPrompt on top of user prompt for video generation', async () => {
+    interactionCreateCalls.length = 0
+    const res = await post({
+      prompt: 'A cyberpunk car speeding down highway',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      systemPrompt: 'Master Cinematic Directive: 35mm anamorphic, 24fps film grain.',
+    })
+    const data = await res.json()
+    expect(res.status).toBe(200)
+    expect(data.systemPrompt).toBe('Master Cinematic Directive: 35mm anamorphic, 24fps film grain.')
+    expect(interactionCreateCalls.length).toBe(1)
+    const callInput = interactionCreateCalls[0].input
+    const textPrompt = typeof callInput === 'string' ? callInput : callInput.find((p: any) => p.type === 'text')?.text
+    expect(textPrompt).toContain('[SYSTEM RULE / MASTER DIRECTIVE: Master Cinematic Directive: 35mm anamorphic, 24fps film grain.]')
+    expect(textPrompt).toContain('A cyberpunk car speeding down highway')
+    expect(textPrompt.indexOf('[SYSTEM RULE / MASTER DIRECTIVE:')).toBeLessThan(textPrompt.indexOf('A cyberpunk car speeding down highway'))
+  })
+
+  test('prepends systemPrompt on top of user prompt for image generation', async () => {
+    generateContentCalls.length = 0
+    generatedParts = [{ inlineData: { mimeType: 'image/png', data: 'AQID' } }]
+    const res = await post({
+      prompt: 'A portrait of an astronaut',
+      mode: 'image',
+      model: 'gemini-3.1-flash-image',
+      systemPrompt: 'Master Realism Directive: Ultra photorealistic Hasselblad capture.',
+    })
+    const data = await res.json()
+    expect(res.status).toBe(200)
+    expect(data.systemPrompt).toBe('Master Realism Directive: Ultra photorealistic Hasselblad capture.')
+    expect(generateContentCalls.length).toBe(1)
+    const contents = generateContentCalls[0].contents
+    const promptString = contents.find((c: any) => typeof c === 'string')
+    expect(promptString).toContain('[SYSTEM RULE / MASTER DIRECTIVE: Master Realism Directive: Ultra photorealistic Hasselblad capture.]')
+    expect(promptString).toContain('A portrait of an astronaut')
+    expect(promptString.indexOf('[SYSTEM RULE / MASTER DIRECTIVE:')).toBeLessThan(promptString.indexOf('A portrait of an astronaut'))
+  })
+
+  test('extend task with previousInteractionId sends only text directive without video binary or image references', async () => {
+    interactionCreateCalls.length = 0
+    resolverImpl = async () => ({ references: [XERATH], applied: ['XERATH_V1'], missing: [], skipped: [] })
+
+    const res = await post({
+      prompt: 'Continue the scene seamlessly with @XERATH_V1',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      task: 'extend',
+      previousInteractionId: 'prior-interaction-id-999',
+      referenceTags: ['XERATH_V1'],
+      attachments: [
+        { name: 'prev.mp4', kind: 'Video', mimeType: 'video/mp4', dataUrl: 'data:video/mp4;base64,VklERU8=' },
+      ],
+    })
+
+    expect(res.status).toBe(200)
+    expect(interactionCreateCalls.length).toBe(1)
+    const payload = interactionCreateCalls[0]
+    expect(payload.previous_interaction_id).toBe('prior-interaction-id-999')
+    // Must NOT contain video part or image reference parts in input
+    if (Array.isArray(payload.input)) {
+      expect(payload.input.some((p: any) => p.type === 'video')).toBe(false)
+      expect(payload.input.some((p: any) => p.type === 'image')).toBe(false)
+      const textPart = payload.input.find((p: any) => p.type === 'text')
+      expect(textPart?.text).toContain('Continue the scene seamlessly with @XERATH_V1')
+    } else {
+      expect(typeof payload.input).toBe('string')
+      expect(payload.input).toContain('Continue the scene seamlessly with @XERATH_V1')
+    }
+  })
+
+  test('extend task without previousInteractionId sends only single video and no reference images', async () => {
+    interactionCreateCalls.length = 0
+    resolverImpl = async () => ({ references: [XERATH], applied: ['XERATH_V1'], missing: [], skipped: [] })
+
+    const res = await post({
+      prompt: 'Extend this clip by 10s seamlessly with @XERATH_V1',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      task: 'extend',
+      referenceTags: ['XERATH_V1'],
+      attachments: [
+        { name: 'prev.mp4', kind: 'Video', mimeType: 'video/mp4', dataUrl: 'data:video/mp4;base64,VklERU8=' },
+      ],
+    })
+
+    expect(res.status).toBe(200)
+    expect(interactionCreateCalls.length).toBe(1)
+    const payload = interactionCreateCalls[0]
+    expect(payload.generation_config?.video_config?.task).toBe('extend')
+    expect(payload.input.length).toBe(2)
+    expect(payload.input[0].type).toBe('video')
+    expect(payload.input[1].type).toBe('text')
+    // Reference images must not be in input
+    expect(payload.input.some((p: any) => p.type === 'image')).toBe(false)
   })
 })
 

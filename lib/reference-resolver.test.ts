@@ -21,7 +21,7 @@ describe('resolveReferences with clientReferences and local project media', () =
     const result = await resolveReferences(['ENV_EARTH_ORBIT_V1'], {
       limit: 5,
       byteBudget: 20 * 1024 * 1024,
-      convexUrl: undefined,
+      convexUrl: '',
       clientReferences: [
         {
           tag: 'ENV_EARTH_ORBIT_V1',

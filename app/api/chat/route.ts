@@ -3,6 +3,7 @@ import { writeFileSync, existsSync, mkdirSync, readFileSync } from 'fs'
 import path from 'path'
 import { NextResponse } from 'next/server'
 import { uploadGeneratedImage, uploadGeneratedVideo } from '@/lib/bunny-storage'
+import { extractLastFrameFromBase64Video } from '@/lib/video-frames'
 import { resolveReferences, type ReferenceResolution } from '@/lib/reference-resolver'
 import {
   MAX_INLINE_REQUEST_BYTES,
@@ -16,6 +17,7 @@ import {
   type PrimaryMediaKind,
 } from '@/lib/reference-tags'
 import { parseGenAiError } from '@/lib/genai-error'
+import { buildPromptWithSystemRule } from '@/lib/system-presets'
 
 export const maxDuration = 120
 
@@ -199,6 +201,7 @@ export async function POST(request: Request) {
     const videoTask = typeof body.task === 'string' ? body.task : undefined
     const cameraPreset = typeof body.cameraPreset === 'string' ? body.cameraPreset : ''
     const audioMood = typeof body.audioMood === 'string' ? body.audioMood : ''
+    const systemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt.trim() : ''
     const rawPreviousInteractionId = typeof body.previousInteractionId === 'string' ? body.previousInteractionId : ''
     // Strict safety guard: previousInteractionId is only honored when videoTask is explicitly 'extend' or 'edit'.
     // If the client is performing a standard generation (text_to_video, image_to_video, reference_to_video, interpolate)
@@ -238,7 +241,7 @@ export async function POST(request: Request) {
       const loadedDirectParts: { data: string; mimeType: string; name?: string }[] = []
       let totalDirectBytes = 0
       for (const a of rawAttachments) {
-        const data = loadAttachmentBase64(a)
+        const data = await loadAttachmentBase64Async(a)
         if (data) {
           loadedDirectParts.push({
             data,
@@ -292,6 +295,9 @@ export async function POST(request: Request) {
         if (refs.references.length > 0) {
           const refSummary = refs.references.map((r) => `@${r.tag}`).join(', ')
           promptWithRefs = `[System: The user included the following project reference images: ${refSummary}. Analyze and reference them as needed in your response.]\n\n${prompt}`
+        }
+        if (systemPrompt) {
+          promptWithRefs = buildPromptWithSystemRule(promptWithRefs, systemPrompt)
         }
         contents.push(promptWithRefs)
 
@@ -355,6 +361,7 @@ export async function POST(request: Request) {
           text: replyText || 'No text content returned from Gemini 3.8 Flash.',
           model: usedModel,
           mode: 'chat',
+          systemPrompt: systemPrompt || undefined,
           ...referenceReport(refs),
         })
       } catch (chatErr: any) {
@@ -400,7 +407,7 @@ export async function POST(request: Request) {
       const loadedDirectImages: { data: string; mimeType: string; name?: string }[] = []
       let totalDirectBytes = 0
       for (const a of rawAttachments) {
-        const data = loadAttachmentBase64(a)
+        const data = await loadAttachmentBase64Async(a)
         if (data) {
           loadedDirectImages.push({
             data,
@@ -456,7 +463,8 @@ export async function POST(request: Request) {
         if (loadedDirectImages.length > 1) {
           imageReferenceNote = `Use all ${loadedDirectImages.length} attached input images as character, style, and subject visual references. `
         }
-        const imagePrompt = `${imageReferenceNote}${imageReferencePreamble(refs.references, loadedDirectImages.length > 0)}${prompt} (Aspect ratio: ${aspectRatio}, Target resolution: ${imageSize})`
+        const userPromptWithSpecs = `${imageReferenceNote}${imageReferencePreamble(refs.references, loadedDirectImages.length > 0)}${prompt} (Aspect ratio: ${aspectRatio}, Target resolution: ${imageSize})`
+        const imagePrompt = buildPromptWithSystemRule(userPromptWithSpecs, systemPrompt)
         contents.push(imagePrompt)
 
         const executeSingleImageCall = async () => {
@@ -574,6 +582,7 @@ export async function POST(request: Request) {
             aspectRatio,
             imageSize,
             model: imageModel,
+            systemPrompt: systemPrompt || undefined,
             ...referenceReport(refs),
           })
         }
@@ -657,7 +666,7 @@ export async function POST(request: Request) {
     let totalDirectBytes = 0
 
     for (const v of videoAttachments) {
-      const data = loadAttachmentBase64(v)
+      const data = await loadAttachmentBase64Async(v)
       if (data) {
         loadedVideos.push({ data, mimeType: v.mimeType || 'video/mp4' })
         totalDirectBytes += base64ByteLength(data)
@@ -666,7 +675,7 @@ export async function POST(request: Request) {
 
     const loadedImages: { data: string; mimeType: string }[] = []
     for (const img of directImageAttachments) {
-      const data = loadAttachmentBase64(img)
+      const data = await loadAttachmentBase64Async(img)
       if (data) {
         loadedImages.push({ data, mimeType: img.mimeType || 'image/png' })
         totalDirectBytes += base64ByteLength(data)
@@ -676,44 +685,97 @@ export async function POST(request: Request) {
     const primaryData = loadedVideos[0]?.data || loadedImages[0]?.data || ''
     const primaryKind: PrimaryMediaKind = loadedVideos.length > 0 ? 'video' : loadedImages.length > 0 ? 'image' : null
 
-    let refs: ReferenceResolution
-    try {
-      const directImageSlots = primaryKind === 'image' ? Math.max(0, loadedImages.length - 1) : loadedImages.length
-      refs = await resolveReferences(referenceTags, {
-        limit: Math.max(0, referenceLimit('video', primaryKind) - directImageSlots),
-        byteBudget: MAX_INLINE_REQUEST_BYTES - totalDirectBytes,
-        clientReferences,
-      })
-    } catch (refErr) {
-      return referenceLookupError(refErr, 'gemini-omni-1.1-flash')
+    const isExtendOrEdit = videoTask === 'extend' || videoTask === 'edit'
+    // Reference images must strictly never be resolved or injected for video extension or edits
+    const videoRefTags = isExtendOrEdit ? [] : referenceTags
+
+    // If extending or editing and no image is attached, auto-extract the last frame from the source video
+    // to guarantee an immediate, seamless fallback if Google rejects speech edits.
+    if (isExtendOrEdit && loadedImages.length === 0 && loadedVideos.length > 0) {
+      try {
+        const frameBase64 = await extractLastFrameFromBase64Video(loadedVideos[0].data)
+        if (frameBase64) {
+          loadedImages.push({
+            data: frameBase64,
+            mimeType: 'image/png',
+          })
+        }
+      } catch (err) {
+        console.warn('Frame extraction notice:', err)
+      }
+    }
+
+    let refs: ReferenceResolution = { references: [], applied: [], missing: [], skipped: [] }
+    if (videoRefTags.length > 0) {
+      try {
+        const directImageSlots = primaryKind === 'image' ? Math.max(0, loadedImages.length - 1) : loadedImages.length
+        refs = await resolveReferences(videoRefTags, {
+          limit: Math.max(0, referenceLimit('video', primaryKind) - directImageSlots),
+          byteBudget: MAX_INLINE_REQUEST_BYTES - totalDirectBytes,
+          clientReferences,
+        })
+      } catch (refErr) {
+        return referenceLookupError(refErr, 'gemini-omni-1.1-flash')
+      }
     }
 
     try {
       const inputParts: any[] = []
 
-      // 1. Add video source / reference clips (up to 3)
-      for (let i = 0; i < loadedVideos.length; i++) {
-        const v = loadedVideos[i]
-        inputParts.push({
-          type: 'video',
-          data: v.data,
-          mime_type: v.mimeType,
-          name: `Video${i + 1}`,
-        })
-      }
+      // Vertex AI rule: Exactly one input video is required for extend/edit task.
+      // Do not include auxiliary images or multiple videos.
+      if (isExtendOrEdit) {
+        if (previousInteractionId) {
+          // Multi-turn extend/edit interaction:
+          // The previous video session is already loaded in Vertex AI via previous_interaction_id.
+          // DO NOT send loadedVideos[0] or auxiliary images in inputParts!
+          // Sending a video binary alongside previous_interaction_id triggers Vertex AI speech edit restrictions:
+          // "The model is currently unable to process speech edits."
+        } else if (loadedVideos.length > 0) {
+          // Standalone extend/edit: exactly one video input is provided
+          inputParts.push({
+            type: 'video',
+            data: loadedVideos[0].data,
+            mime_type: loadedVideos[0].mimeType || 'video/mp4',
+            name: 'Video1',
+          })
+        } else {
+          return NextResponse.json(
+            {
+              error: `Gemini Omni Video Error: Exactly one input video is required for ${videoTask} task. Please ensure the video to ${videoTask} is attached.`,
+              isError: true,
+              statusCode: 400,
+              model: 'gemini-omni-1.1-flash',
+              resolution: videoResolution,
+            },
+            { status: 400 }
+          )
+        }
+      } else {
+        // 1. Add video source / reference clips (up to 3)
+        for (let i = 0; i < loadedVideos.length; i++) {
+          const v = loadedVideos[i]
+          inputParts.push({
+            type: 'video',
+            data: v.data,
+            mime_type: v.mimeType,
+            name: `Video${i + 1}`,
+          })
+        }
 
-      // 2. Add direct image inputs (e.g. start frame or direct image references)
-      for (const img of loadedImages) {
-        inputParts.push({
-          type: 'image',
-          data: img.data,
-          mime_type: img.mimeType,
-        })
-      }
+        // 2. Add direct image inputs (e.g. start frame or direct image references)
+        for (const img of loadedImages) {
+          inputParts.push({
+            type: 'image',
+            data: img.data,
+            mime_type: img.mimeType,
+          })
+        }
 
-      // 3. @TAG reference images from Convex / client project media, bound in prompt as <IMAGE_REF_N>
-      for (const reference of refs.references) {
-        inputParts.push({ type: 'image', data: reference.data, mime_type: reference.mimeType })
+        // 3. @TAG reference images from Convex / client project media (only when not extending/editing)
+        for (const reference of refs.references) {
+          inputParts.push({ type: 'image', data: reference.data, mime_type: reference.mimeType })
+        }
       }
 
       // Assemble descriptive prompt with camera motion and audio directives
@@ -724,15 +786,18 @@ export async function POST(request: Request) {
       if (audioMood) {
         directives += `. Audio: ${audioMood}`
       }
-      const videoPromptText = bindOmniReferencePrompt(
-        prompt,
-        refs.references,
-        primaryKind,
-        directives,
-        loadedVideos.length,
-        loadedImages.length,
-        videoTask
-      )
+      const promptWithSystem = buildPromptWithSystemRule(prompt, systemPrompt)
+      const videoPromptText = isExtendOrEdit
+        ? promptWithSystem + (directives || '')
+        : bindOmniReferencePrompt(
+            promptWithSystem,
+            refs.references,
+            primaryKind,
+            directives,
+            loadedVideos.length,
+            loadedImages.length,
+            videoTask
+          )
 
       inputParts.push({
         type: 'text',
@@ -769,28 +834,69 @@ export async function POST(request: Request) {
 
       // Safety check: Vertex AI strictly rejects 'image_to_video' if no image part exists in inputParts
       const totalImagesInInput = loadedImages.length + refs.references.length
-      const safeEffectiveTask =
+      let safeEffectiveTask =
         effectiveTask === 'image_to_video' && totalImagesInInput === 0
           ? 'text_to_video'
           : effectiveTask
+
+      // USER REQUIREMENT: If images are present (attached or references), Omni model must use 'reference_to_video', NOT 'text_to_video'
+      if (totalImagesInInput > 0 && safeEffectiveTask === 'text_to_video' && !isExtendOrEdit) {
+        safeEffectiveTask = 'reference_to_video'
+      }
 
       // STRICT RULE: Video uses the service account JSON file only with Vertex AI, never the API key.
       const videoClient = getVideoAiClient()
       const activeClient = videoClient
 
-      const buildCreatePayload = (candidateModel: string) => {
+      const buildCreatePayload = (candidateModel: string, takeIdx = 0) => {
+        const usePreviousInteraction = Boolean(previousInteractionId && takeIdx === 0)
+        let effectiveInput = inputPayload
+        let effectiveTaskForTake = safeEffectiveTask
+
+        if (isExtendOrEdit && !usePreviousInteraction) {
+          // Independent branch for parallel takes 2..N: provide standalone video or image frame input
+          if (loadedVideos.length > 0) {
+            effectiveInput = [
+              {
+                type: 'video',
+                data: loadedVideos[0].data,
+                mime_type: loadedVideos[0].mimeType || 'video/mp4',
+                name: 'Video1',
+              },
+              {
+                type: 'text',
+                text: promptWithSystem + (directives || ''),
+              },
+            ]
+            effectiveTaskForTake = videoTask === 'edit' ? 'edit' : 'extend'
+          } else if (loadedImages.length > 0) {
+            effectiveInput = [
+              {
+                type: 'image',
+                data: loadedImages[0].data,
+                mime_type: loadedImages[0].mimeType || 'image/png',
+              },
+              {
+                type: 'text',
+                text: promptWithSystem + (directives || ''),
+              },
+            ]
+            effectiveTaskForTake = 'image_to_video'
+          }
+        }
+
         const payload: any = {
           model: candidateModel,
-          input: inputPayload,
+          input: effectiveInput,
           response_format: responseFormat,
-          ...(previousInteractionId ? { previous_interaction_id: previousInteractionId } : {}),
+          ...(usePreviousInteraction ? { previous_interaction_id: previousInteractionId } : {}),
         }
 
         // Google Gemini Omni rule: video task is strictly disallowed when previous_interaction_id is set
-        if (safeEffectiveTask && !previousInteractionId) {
+        if (effectiveTaskForTake && !usePreviousInteraction) {
           payload.generation_config = {
             video_config: {
-              task: safeEffectiveTask, // 'text_to_video' | 'image_to_video' | 'reference_to_video'
+              task: effectiveTaskForTake, // 'text_to_video' | 'image_to_video' | 'reference_to_video' | 'extend' | 'edit'
             },
           }
         }
@@ -801,15 +907,101 @@ export async function POST(request: Request) {
         let interaction: any = null
         let lastErr: any = null
 
+        if (takeIndex > 0) {
+          // Stagger parallel requests slightly to prevent Vertex AI concurrency limits
+          await new Promise((r) => setTimeout(r, takeIndex * 1500))
+        }
+
         for (const candidateModel of candidateModels) {
-          try {
-            const createPayload = buildCreatePayload(candidateModel)
-            interaction = await videoClient.interactions.create(createPayload)
-            if (interaction) break
-          } catch (mErr: any) {
-            console.warn(`[Take ${takeIndex + 1}] interactions.create with ${candidateModel} error:`, mErr?.message || mErr)
-            lastErr = mErr
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const createPayload = buildCreatePayload(candidateModel, takeIndex)
+              interaction = await videoClient.interactions.create(createPayload)
+              if (interaction) break
+            } catch (mErr: any) {
+              const mErrStr = mErr?.message || String(mErr)
+              console.warn(`[Take ${takeIndex + 1}] interactions.create with ${candidateModel} error:`, mErrStr)
+              lastErr = mErr
+
+              // If rate limit / 429 / resource exhausted, pause and retry
+              if (mErrStr.includes('429') || mErrStr.toLowerCase().includes('resource') || mErrStr.toLowerCase().includes('quota')) {
+                console.info(`[Take ${takeIndex + 1}] Hit concurrency limit, pausing 2.5s before retry...`)
+                await new Promise((r) => setTimeout(r, 2500))
+                continue
+              }
+
+              const isSpeechErr = mErrStr.toLowerCase().includes('speech edit') || mErrStr.toLowerCase().includes('speech edits')
+
+              // If previousInteractionId failed or speech edit issue, retry as a standalone extend interaction
+              if ((previousInteractionId || isSpeechErr) && loadedVideos.length > 0) {
+                try {
+                  console.info(`[Take ${takeIndex + 1}] Retrying extend as standalone payload with loaded video...`)
+                  const fallbackInputParts = [
+                    {
+                      type: 'video',
+                      data: loadedVideos[0].data,
+                      mime_type: loadedVideos[0].mimeType || 'video/mp4',
+                      name: 'Video1',
+                    },
+                    {
+                      type: 'text',
+                      text: promptWithSystem + (directives || ''),
+                    },
+                  ]
+                  const fallbackPayload: any = {
+                    model: candidateModel,
+                    input: fallbackInputParts,
+                    response_format: responseFormat,
+                    generation_config: {
+                      video_config: {
+                        task: videoTask === 'edit' ? 'edit' : 'extend',
+                      },
+                    },
+                  }
+                  interaction = await videoClient.interactions.create(fallbackPayload)
+                  if (interaction) break
+                } catch (fallbackErr: any) {
+                  console.warn(`[Take ${takeIndex + 1}] Standalone fallback error:`, fallbackErr?.message || fallbackErr)
+                  lastErr = fallbackErr
+                }
+              }
+
+              // If standalone also failed or model rejects speech edits, fall back to image_to_video from last frame
+              if (isExtendOrEdit && loadedImages.length > 0) {
+                try {
+                  console.info(`[Take ${takeIndex + 1}] Falling back to image_to_video from last frame...`)
+                  const imgFallbackPayload: any = {
+                    model: candidateModel,
+                    input: [
+                      {
+                        type: 'image',
+                        data: loadedImages[0].data,
+                        mime_type: loadedImages[0].mimeType || 'image/png',
+                      },
+                      {
+                        type: 'text',
+                        text: promptWithSystem + (directives || ''),
+                      },
+                    ],
+                    response_format: responseFormat,
+                    generation_config: {
+                      video_config: {
+                        task: 'image_to_video',
+                      },
+                    },
+                  }
+                  interaction = await videoClient.interactions.create(imgFallbackPayload)
+                  if (interaction) break
+                } catch (imgErr: any) {
+                  console.warn(`[Take ${takeIndex + 1}] Synchronous image_to_video fallback error:`, imgErr?.message || imgErr)
+                  lastErr = imgErr
+                }
+              }
+
+              break
+            }
           }
+          if (interaction) break
         }
 
         if (!interaction) {
@@ -817,7 +1009,7 @@ export async function POST(request: Request) {
         }
 
         let pollAttempts = 0
-        const maxPollAttempts = 35 // up to ~70 seconds polling
+        const maxPollAttempts = 40 // up to ~80 seconds polling
         while (
           interaction &&
           (interaction.status === 'in_progress' || interaction.status === 'pending') &&
@@ -831,6 +1023,101 @@ export async function POST(request: Request) {
             }
           } catch (pollErr) {
             console.warn(`Poll notice for take ${takeIndex + 1}:`, pollErr)
+          }
+        }
+
+        // SPEECH EDIT FALLBACK: Google Omni returns "The model is currently unable to process speech edits"
+        // if an existing video with speech/audio is extended.
+        if (interaction?.status === 'failed' || interaction?.error) {
+          const errString = JSON.stringify(interaction.error || interaction).toLowerCase()
+          const isSpeechError = errString.includes('speech edit') || errString.includes('speech edits')
+
+          if (isSpeechError && isExtendOrEdit) {
+            // Step A: If chained session failed with speech edit, retry standalone extend with loaded video
+            if (previousInteractionId && loadedVideos.length > 0) {
+              console.info(`[Take ${takeIndex + 1}] Chained interaction failed with speech edit. Retrying as standalone extend...`)
+              try {
+                const standalonePayload: any = {
+                  model: candidateModels[0],
+                  input: [
+                    {
+                      type: 'video',
+                      data: loadedVideos[0].data,
+                      mime_type: loadedVideos[0].mimeType || 'video/mp4',
+                      name: 'Video1',
+                    },
+                    {
+                      type: 'text',
+                      text: promptWithSystem + (directives || ''),
+                    },
+                  ],
+                  response_format: responseFormat,
+                  generation_config: {
+                    video_config: {
+                      task: videoTask === 'edit' ? 'edit' : 'extend',
+                    },
+                  },
+                }
+                interaction = await videoClient.interactions.create(standalonePayload)
+                let retryPoll = 0
+                while (
+                  interaction &&
+                  (interaction.status === 'in_progress' || interaction.status === 'pending') &&
+                  retryPoll < maxPollAttempts
+                ) {
+                  await new Promise((resolve) => setTimeout(resolve, 2000))
+                  retryPoll++
+                  interaction = await activeClient.interactions.get(interaction.id)
+                }
+              } catch (retryErr) {
+                console.warn(`[Take ${takeIndex + 1}] Standalone retry error:`, retryErr)
+              }
+            }
+
+            // Step B: If standalone extend also fails with speech edit (because the video contains speech audio),
+            // seamlessly continue via image_to_video starting from the last frame / start image.
+            const stillSpeechError =
+              interaction?.status === 'failed' &&
+              JSON.stringify(interaction.error || '').toLowerCase().includes('speech edit')
+
+            if ((stillSpeechError || isSpeechError) && loadedImages.length > 0) {
+              console.info(`[Take ${takeIndex + 1}] Model cannot edit speech track. Falling back to seamless image_to_video continuation from last frame...`)
+              try {
+                const imgFallbackPayload: any = {
+                  model: candidateModels[0],
+                  input: [
+                    {
+                      type: 'image',
+                      data: loadedImages[0].data,
+                      mime_type: loadedImages[0].mimeType || 'image/png',
+                    },
+                    {
+                      type: 'text',
+                      text: promptWithSystem + (directives || ''),
+                    },
+                  ],
+                  response_format: responseFormat,
+                  generation_config: {
+                    video_config: {
+                      task: 'image_to_video',
+                    },
+                  },
+                }
+                interaction = await videoClient.interactions.create(imgFallbackPayload)
+                let imgPoll = 0
+                while (
+                  interaction &&
+                  (interaction.status === 'in_progress' || interaction.status === 'pending') &&
+                  imgPoll < maxPollAttempts
+                ) {
+                  await new Promise((resolve) => setTimeout(resolve, 2000))
+                  imgPoll++
+                  interaction = await activeClient.interactions.get(interaction.id)
+                }
+              } catch (imgErr) {
+                console.warn(`[Take ${takeIndex + 1}] Last frame fallback error:`, imgErr)
+              }
+            }
           }
         }
 
@@ -938,6 +1225,7 @@ export async function POST(request: Request) {
           interactionId: validVideos[0].interactionId,
           model: validVideos[0].model || candidateModels[0] || 'gemini-omni-1.1-flash-preview',
           takeIndex,
+          systemPrompt: systemPrompt || undefined,
           ...referenceReport(refs),
         })
       }
@@ -952,6 +1240,7 @@ export async function POST(request: Request) {
           resolution: videoResolution,
           interactionId: firstInter?.id,
           model: firstInter?.model || candidateModels[0] || 'gemini-omni-1.1-flash-preview',
+          systemPrompt: systemPrompt || undefined,
           ...referenceReport(refs),
         })
       }
@@ -1053,6 +1342,59 @@ function loadAttachmentBase64(attachment: any): string {
     !rawData.startsWith('blob:')
   ) {
     return rawData
+  }
+
+  return ''
+}
+
+/**
+ * Asynchronously loads base64 data for an attachment:
+ * 1. Checks local disk / inline data URL via loadAttachmentBase64
+ * 2. If it is a Bunny CDN or remote HTTP/HTTPS URL, fetches the binary stream into base64
+ */
+async function loadAttachmentBase64Async(attachment: any): Promise<string> {
+  const syncLoaded = loadAttachmentBase64(attachment)
+  if (syncLoaded) return syncLoaded
+
+  const urlCandidate =
+    typeof attachment?.uploadUrl === 'string' && attachment.uploadUrl
+      ? attachment.uploadUrl
+      : typeof attachment?.dataUrl === 'string'
+        ? attachment.dataUrl
+        : ''
+
+  if (!urlCandidate) return ''
+
+  // If candidate is a full URL pointing to public/uploads or public/generated
+  try {
+    if (urlCandidate.includes('/uploads/') || urlCandidate.includes('/generated/')) {
+      const match = urlCandidate.match(/\/(uploads|generated)\/[^\s?#]+/)
+      if (match) {
+        const filePath = path.resolve(PUBLIC_DIR, match[0].slice(1))
+        if (SERVABLE_MEDIA_DIRS.some((dir) => filePath.startsWith(dir)) && existsSync(filePath)) {
+          return readFileSync(filePath).toString('base64')
+        }
+      }
+    }
+  } catch (fsErr) {
+    console.warn('Local file fallback check notice:', fsErr)
+  }
+
+  // If candidate is a remote HTTP/HTTPS URL (Bunny CDN, Cloud Storage, or external CDN)
+  if (urlCandidate.startsWith('http://') || urlCandidate.startsWith('https://')) {
+    try {
+      const resp = await fetch(urlCandidate, { signal: AbortSignal.timeout(20000) })
+      if (resp.ok) {
+        const buf = Buffer.from(await resp.arrayBuffer())
+        if (buf.length > 0) {
+          return buf.toString('base64')
+        }
+      } else {
+        console.warn(`Fetch attachment failed with status ${resp.status} for ${urlCandidate}`)
+      }
+    } catch (fetchErr: any) {
+      console.warn('Attachment remote fetch notice:', urlCandidate, fetchErr?.message || fetchErr)
+    }
   }
 
   return ''

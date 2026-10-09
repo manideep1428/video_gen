@@ -167,6 +167,14 @@ export function parseGenAiError(err: any): ParsedGenAiError {
     actionUrl = projectId
       ? `https://console.cloud.google.com/apis/api/generativelanguage.googleapis.com/quotas?project=${projectId}`
       : undefined
+  } else if (
+    displayMessage.toLowerCase().includes('speech edit') ||
+    displayMessage.toLowerCase().includes('speech edits') ||
+    reason === 'UNABLE_TO_PROCESS_SPEECH_EDITS'
+  ) {
+    actionHint =
+      'Google Gemini Omni Limitation: The video model does not support editing or modifying existing speech/audio tracks during extension. To extend seamlessly, continue from the video\'s final keyframe using image-to-video.'
+    actionUrl = 'https://ai.google.dev/gemini-api/docs/omni#limitations'
   }
 
   // Format structured details

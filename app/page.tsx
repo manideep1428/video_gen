@@ -38,6 +38,19 @@ import {
   type ReferenceItem,
 } from '@/components/reference-library'
 import {
+  SYSTEM_RULE_PRESETS,
+  findSystemPreset,
+  buildPromptWithSystemRule,
+  loadCustomRulesFromStorage,
+  saveCustomRulesToStorage,
+  type SystemRulePreset,
+  type CustomRule,
+} from '@/lib/system-presets'
+import {
+  TactileSwitch,
+  SystemRulesModal,
+} from '@/components/system-rules-modal'
+import {
   AlertTriangle,
   ArrowRight,
   ArrowUp,
@@ -154,6 +167,8 @@ export type Message = {
   aspectRatio?: string
   resolution?: string
   stylePreset?: string
+  systemPrompt?: string
+  systemRulePreset?: string
   model?: string
   timestamp?: number
   isError?: boolean
@@ -280,21 +295,49 @@ function responseReferenceTags(data: any) {
   }
 }
 
-function renderHighlightedPrompt(text: string, isDark: boolean) {
+function renderHighlightedPrompt(
+  text: string,
+  isDark: boolean,
+  referencesByTag?: Map<string, ReferenceItem>,
+  onHoverTag?: (info: { tag: string; url: string; label?: string; rect: DOMRect } | null) => void,
+  onTagClick?: (tag: string) => void
+) {
   if (!text) return null
   const parts = text.split(/(@[A-Za-z][A-Za-z0-9_]*)/g)
   return (
     <>
       {parts.map((part, index) => {
         if (part.startsWith('@') && part.length > 1) {
+          const rawTag = part.slice(1)
+          const normTag = rawTag.toUpperCase()
+          const ref = referencesByTag?.get(normTag) || referencesByTag?.get(rawTag)
+          const mediaUrl = ref?.url || (ref as any)?.dataUrl
+          const label = ref?.label
+
           return (
             <span
               key={index}
+              onMouseEnter={(e) => {
+                if (mediaUrl && onHoverTag) {
+                  onHoverTag({
+                    tag: part,
+                    url: mediaUrl,
+                    label,
+                    rect: e.currentTarget.getBoundingClientRect(),
+                  })
+                }
+              }}
+              onMouseLeave={() => {
+                if (onHoverTag) onHoverTag(null)
+              }}
+              onClick={() => {
+                if (onTagClick) onTagClick(rawTag)
+              }}
               className={cn(
-                'font-sans font-medium rounded-xs px-1 -mx-0.5 transition-colors inline',
+                'pointer-events-auto font-sans font-bold transition-colors inline cursor-pointer select-text',
                 isDark
-                  ? 'text-amber-400 bg-amber-400/20'
-                  : 'text-amber-600 bg-amber-500/15'
+                  ? 'text-yellow-400 bg-yellow-400/25 rounded-xs'
+                  : 'text-yellow-600 bg-yellow-500/20 rounded-xs'
               )}
               style={{ verticalAlign: 'baseline', lineHeight: 'inherit' }}
             >
@@ -369,6 +412,35 @@ export default function Page() {
     setProjects(storedProjects)
     const activeId = loadActiveProjectId(storedProjects)
     setActiveProjectId(activeId)
+
+    // Restore saved master system prompt and rules
+    const savedRuleId = localStorage.getItem('gemini_studio_system_rule_id')
+    const savedCustomPrompt = localStorage.getItem('gemini_studio_custom_system_prompt')
+    const savedRuleEnabled = localStorage.getItem('gemini_studio_system_rule_enabled')
+    const loadedCustomRules = loadCustomRulesFromStorage()
+    if (loadedCustomRules.length > 0) {
+      setCustomRules(loadedCustomRules)
+    }
+
+    if (savedRuleId) {
+      setSystemRuleId(savedRuleId)
+      if (savedRuleId !== 'none') {
+        const preset = findSystemPreset(savedRuleId, loadedCustomRules)
+        if (savedCustomPrompt) {
+          setCustomSystemPrompt(savedCustomPrompt)
+        } else if (preset) {
+          setCustomSystemPrompt(preset.prompt)
+        }
+      }
+    }
+    if (savedCustomPrompt && !savedRuleId) {
+      setCustomSystemPrompt(savedCustomPrompt)
+    }
+    if (savedRuleEnabled === 'true') {
+      setIsSystemRuleEnabled(true)
+    } else if (savedRuleEnabled === 'false') {
+      setIsSystemRuleEnabled(false)
+    }
   }, [])
 
   const toggleTheme = () => {
@@ -480,16 +552,31 @@ export default function Page() {
 
   function handleSelectAutocompleteTag(tag: string) {
     const el = textareaRef.current
-    const cursor = el?.selectionStart ?? prompt.length
-    const textBeforeCursor = prompt.slice(0, cursor)
-    const textAfterCursor = prompt.slice(cursor)
-    const replacedBefore = textBeforeCursor.replace(/@([A-Za-z0-9_]*)$/, `@${tag} `)
-    setPrompt(replacedBefore + textAfterCursor)
+    const val = prompt
+    const cursor = el?.selectionStart ?? val.length
+    const textBeforeCursor = val.slice(0, cursor)
+    const textAfterCursor = val.slice(cursor)
+
+    let replaced: string
+    if (/@([A-Za-z0-9_]*)$/.test(textBeforeCursor)) {
+      const replacedBefore = textBeforeCursor.replace(/@([A-Za-z0-9_]*)$/, `@${tag} `)
+      replaced = replacedBefore + textAfterCursor
+    } else {
+      replaced = val.replace(/@([A-Za-z0-9_]*)$/, `@${tag} `)
+      if (replaced === val) {
+        replaced = val ? `${val.trimEnd()} @${tag} ` : `@${tag} `
+      }
+    }
+
+    setPrompt(replaced)
     setAutocompleteQuery(null)
+    if (mode === 'video') {
+      setVideoTask('reference_to_video')
+    }
     requestAnimationFrame(() => {
-      const newCaret = replacedBefore.length
       el?.focus()
-      el?.setSelectionRange(newCaret, newCaret)
+      const newPos = replaced.indexOf(`@${tag} `) + `@${tag} `.length
+      el?.setSelectionRange(newPos, newPos)
     })
     setCopyNotice(`Inserted @${tag}`)
   }
@@ -562,6 +649,92 @@ export default function Page() {
   const [audioMood, setAudioMood] = useState<string>('')
   const [lastInteractionId, setLastInteractionId] = useState<string | null>(null)
 
+  // Master system rules / prompts applied on top of prompts (Video & Image)
+  const [systemRuleId, setSystemRuleId] = useState<string>('none')
+  const [customSystemPrompt, setCustomSystemPrompt] = useState<string>('')
+  const [isSystemRuleEnabled, setIsSystemRuleEnabled] = useState<boolean>(false)
+  const [customRules, setCustomRules] = useState<CustomRule[]>([])
+  const [isRulesModalOpen, setIsRulesModalOpen] = useState<boolean>(false)
+
+  const activeSystemPrompt = useMemo(() => {
+    if (!isSystemRuleEnabled || systemRuleId === 'none') return ''
+    if (systemRuleId === 'custom') return customSystemPrompt.trim()
+    return (customSystemPrompt || findSystemPreset(systemRuleId, customRules)?.prompt || '').trim()
+  }, [isSystemRuleEnabled, systemRuleId, customSystemPrompt, customRules])
+
+  const activePresetObj = useMemo(() => {
+    return findSystemPreset(systemRuleId, customRules)
+  }, [systemRuleId, customRules])
+
+  function handleSelectSystemRule(presetId: string, customPromptOverride?: string) {
+    setSystemRuleId(presetId)
+    if (presetId === 'none') {
+      setIsSystemRuleEnabled(false)
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('gemini_studio_system_rule_id', 'none')
+        localStorage.setItem('gemini_studio_system_rule_enabled', 'false')
+      }
+      return
+    }
+    setIsSystemRuleEnabled(true)
+    const preset = findSystemPreset(presetId, customRules)
+    const textToSet = customPromptOverride !== undefined
+      ? customPromptOverride
+      : (preset ? preset.prompt : customSystemPrompt)
+    setCustomSystemPrompt(textToSet)
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('gemini_studio_system_rule_id', presetId)
+      localStorage.setItem('gemini_studio_system_rule_enabled', 'true')
+      localStorage.setItem('gemini_studio_custom_system_prompt', textToSet)
+    }
+  }
+
+  function handleToggleSystemRule(enabled: boolean) {
+    setIsSystemRuleEnabled(enabled)
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('gemini_studio_system_rule_enabled', String(enabled))
+    }
+  }
+
+  function handleCustomSystemPromptChange(text: string) {
+    setCustomSystemPrompt(text)
+    if (systemRuleId === 'none') {
+      setSystemRuleId('custom')
+    }
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('gemini_studio_custom_system_prompt', text)
+      if (systemRuleId === 'none') {
+        localStorage.setItem('gemini_studio_system_rule_id', 'custom')
+      }
+    }
+  }
+
+  function handleSaveCustomRule(ruleData: Omit<CustomRule, 'createdAt'>) {
+    setCustomRules((prev) => {
+      const idx = prev.findIndex((r) => r.id === ruleData.id)
+      let updated: CustomRule[]
+      if (idx >= 0) {
+        updated = [...prev]
+        updated[idx] = { ...ruleData, createdAt: prev[idx].createdAt }
+      } else {
+        updated = [{ ...ruleData, createdAt: Date.now() }, ...prev]
+      }
+      saveCustomRulesToStorage(updated)
+      return updated
+    })
+  }
+
+  function handleDeleteCustomRule(id: string) {
+    setCustomRules((prev) => {
+      const updated = prev.filter((r) => r.id !== id)
+      saveCustomRulesToStorage(updated)
+      return updated
+    })
+    if (systemRuleId === id) {
+      handleSelectSystemRule('none')
+    }
+  }
+
   // Image-specific studio controls
   const [imageSize, setImageSize] = useState<ImageSize>('1K')
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('minimal')
@@ -578,6 +751,13 @@ export default function Page() {
     kind: 'Image' | 'Video'
     title?: string
     aspectRatio?: string
+  } | null>(null)
+
+  const [hoveredTagPreview, setHoveredTagPreview] = useState<{
+    tag: string
+    url: string
+    label?: string
+    rect: DOMRect
   } | null>(null)
 
   const fileRef = useRef<HTMLInputElement>(null)
@@ -599,6 +779,7 @@ export default function Page() {
 
   const [localSavedChats, setLocalSavedChats] = useState<LocalSavedChat[]>([])
   const [chatSearchQuery, setChatSearchQuery] = useState('')
+  const [isSearchOpen, setIsSearchOpen] = useState(false)
   const [renamingChatId, setRenamingChatId] = useState<string | null>(null)
   const [renamingChatTitle, setRenamingChatTitle] = useState('')
   const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null)
@@ -692,6 +873,18 @@ export default function Page() {
     return map
   }, [referenceLibrary, tagLookup, projectMedia])
 
+  const availableReferenceList = useMemo(() => {
+    const list: ReferenceItem[] = []
+    const seen = new Set<string>()
+    for (const r of referencesByTag.values()) {
+      if (!seen.has(r.tag)) {
+        seen.add(r.tag)
+        list.push(r)
+      }
+    }
+    return list
+  }, [referencesByTag])
+
   const activeTagRefs = useMemo(() => {
     const list: { tag: string; ref: ReferenceItem }[] = []
     const seen = new Set<string>()
@@ -699,12 +892,32 @@ export default function Page() {
       if (seen.has(tag)) continue
       seen.add(tag)
       const ref = referencesByTag.get(tag)
-      if (ref?.url) {
+      if (ref) {
         list.push({ tag, ref })
+      } else {
+        list.push({
+          tag,
+          ref: {
+            _id: `tag-${tag}` as any,
+            tag,
+            label: tag,
+            category: 'prompt-tag',
+          } as any,
+        })
       }
     }
     return list
   }, [promptTags, referencesByTag])
+
+  // Auto-switch to image_to_video if images are attached in video mode and task was text_to_video
+  useEffect(() => {
+    if (mode === 'video') {
+      const hasImages = attachments.some((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
+      if (hasImages && videoTask === 'text_to_video') {
+        setVideoTask('image_to_video')
+      }
+    }
+  }, [mode, attachments, videoTask])
 
   function handleRemoveTag(tagToRemove: string) {
     setPrompt((prev) => {
@@ -953,16 +1166,90 @@ export default function Page() {
     })
   }
 
+  async function captureVideoLastFrame(videoUrl: string): Promise<string | null> {
+    if (!videoUrl) return null
+    let activeSrc = videoUrl
+    let revokeNeeded = false
+
+    try {
+      if (videoUrl.startsWith('http://') || videoUrl.startsWith('https://')) {
+        const resp = await fetch(videoUrl, { mode: 'cors' }).catch(() => null)
+        if (resp && resp.ok) {
+          const blob = await resp.blob()
+          activeSrc = URL.createObjectURL(blob)
+          revokeNeeded = true
+        }
+      }
+    } catch {
+      // Fallback directly to original URL
+    }
+
+    return new Promise((resolve) => {
+      let resolved = false
+      const done = (val: string | null) => {
+        if (!resolved) {
+          resolved = true
+          if (revokeNeeded && activeSrc.startsWith('blob:')) {
+            URL.revokeObjectURL(activeSrc)
+          }
+          resolve(val)
+        }
+      }
+
+      try {
+        const video = document.createElement('video')
+        video.crossOrigin = 'anonymous'
+        video.muted = true
+        video.playsInline = true
+        video.preload = 'auto'
+        video.src = activeSrc
+
+        video.onloadedmetadata = () => {
+          video.currentTime = Math.max(0, (video.duration || 5) - 0.08)
+        }
+
+        video.onseeked = () => {
+          try {
+            const canvas = document.createElement('canvas')
+            canvas.width = video.videoWidth || 1280
+            canvas.height = video.videoHeight || 720
+            const ctx = canvas.getContext('2d')
+            if (ctx) {
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+              const dataUrl = canvas.toDataURL('image/png')
+              done(dataUrl)
+              return
+            }
+          } catch (e) {
+            console.warn('Canvas frame capture notice:', e)
+          }
+          done(null)
+        }
+
+        video.onerror = () => done(null)
+        setTimeout(() => done(null), 4000)
+      } catch {
+        done(null)
+      }
+    })
+  }
+
   function handleExtendVideo(msg: Message, specificUrl?: string, specificInteractionId?: string) {
     setMode('video')
     const omniModel = models.find((m) => m.id.includes('omni')) ?? models[3]
     setModel(omniModel)
     setVideoTask('extend')
     const videoUrl = specificUrl || msg.mediaUrl
-    const interId = specificInteractionId || (specificUrl && specificUrl !== msg.mediaUrl ? null : msg.interactionId)
+    const matchingTake = msg.parallelTakes?.find((t) => t.url === specificUrl)
+    const interId =
+      specificInteractionId ||
+      matchingTake?.interactionId ||
+      (specificUrl && specificUrl !== msg.mediaUrl ? null : msg.interactionId)
+
     if (interId) {
       setLastInteractionId(interId)
-    } else if (videoUrl) {
+    }
+    if (videoUrl) {
       setAttachments([
         {
           name: 'source_video.mp4',
@@ -972,6 +1259,26 @@ export default function Page() {
           uploadUrl: videoUrl,
         },
       ])
+      // Capture the video's last frame in background as a fallback image for speech-edit limitations
+      void captureVideoLastFrame(videoUrl).then((frameData) => {
+        if (frameData) {
+          setAttachments((prev) => {
+            const hasVid = prev.some((a) => a.kind === 'Video')
+            if (!hasVid) return prev
+            if (prev.some((a) => a.name === 'last_frame.png')) return prev
+            return [
+              ...prev,
+              {
+                name: 'last_frame.png',
+                kind: 'Image',
+                mimeType: 'image/png',
+                dataUrl: frameData,
+                uploadUrl: frameData,
+              },
+            ]
+          })
+        }
+      })
     }
     setPrompt('Extend this video: continue the scene seamlessly.')
     setActiveView('studio')
@@ -985,10 +1292,16 @@ export default function Page() {
     setModel(omniModel)
     setVideoTask('edit')
     const videoUrl = specificUrl || msg.mediaUrl
-    const interId = specificInteractionId || (specificUrl && specificUrl !== msg.mediaUrl ? null : msg.interactionId)
+    const matchingTake = msg.parallelTakes?.find((t) => t.url === specificUrl)
+    const interId =
+      specificInteractionId ||
+      matchingTake?.interactionId ||
+      (specificUrl && specificUrl !== msg.mediaUrl ? null : msg.interactionId)
+
     if (interId) {
       setLastInteractionId(interId)
-    } else if (videoUrl) {
+    }
+    if (videoUrl) {
       setAttachments([
         {
           name: 'source_video.mp4',
@@ -1104,10 +1417,9 @@ export default function Page() {
       }
       const hasVideos = attachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
       const imageCount = attachments.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
-      if (imageCount > 1 || (hasVideos && imageCount > 0) || (hasVideos && imageCount === 0)) {
+      const hasTags = promptTags.length > 0
+      if (imageCount > 0 || hasTags || hasVideos) {
         setVideoTask('reference_to_video')
-      } else if (imageCount === 1) {
-        setVideoTask('image_to_video')
       } else {
         setVideoTask('text_to_video')
       }
@@ -1137,10 +1449,9 @@ export default function Page() {
       }
       const hasVideos = attachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
       const imageCount = attachments.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
-      if (imageCount > 1 || (hasVideos && imageCount > 0) || (hasVideos && imageCount === 0)) {
+      const hasTags = promptTags.length > 0
+      if (imageCount > 0 || hasTags || hasVideos) {
         setVideoTask('reference_to_video')
-      } else if (imageCount === 1) {
-        setVideoTask('image_to_video')
       } else {
         setVideoTask('text_to_video')
       }
@@ -1209,21 +1520,44 @@ export default function Page() {
 
           // 1. Check if msg.attachmentsPayload was saved in Convex
           let restoredAttachments: MediaAttachment[] | undefined
+          let restoredMediaUrls: string[] | undefined
+          let restoredOutputCount: number | undefined
+          let restoredParallelTakes: ParallelTakeProgress[] | undefined
+          let restoredAspectRatio: AspectRatio | undefined
+          let restoredResolution: string | undefined
+
           if ((msg as any).attachmentsPayload) {
             try {
               const parsed = JSON.parse((msg as any).attachmentsPayload)
               if (Array.isArray(parsed) && parsed.length > 0) {
+                // User attachments array
                 restoredAttachments = parsed
+              } else if (parsed && typeof parsed === 'object') {
+                // Assistant multi-output / parallel takes metadata
+                if (Array.isArray(parsed.mediaUrls) && parsed.mediaUrls.length > 0) {
+                  restoredMediaUrls = parsed.mediaUrls
+                  restoredOutputCount = parsed.outputCount || parsed.mediaUrls.length
+                  restoredParallelTakes = parsed.parallelTakes
+                  restoredAspectRatio = parsed.aspectRatio
+                  restoredResolution = parsed.resolution
+                }
               }
             } catch (err) {
               console.warn('Failed parsing attachmentsPayload:', err)
             }
           }
 
-          // 2. Check if local React state already has attachments for this message (prevent wiping on sync)
+          // 2. Check if local React state already has attachments / multi-output data for this message (prevent wiping on sync)
           const prevMsg = prevMessages[idx]
           if ((!restoredAttachments || restoredAttachments.length === 0) && prevMsg?.attachments && prevMsg.attachments.length > 0) {
             restoredAttachments = prevMsg.attachments
+          }
+          if ((!restoredMediaUrls || restoredMediaUrls.length === 0) && prevMsg?.mediaUrls && prevMsg.mediaUrls.length > 0) {
+            restoredMediaUrls = prevMsg.mediaUrls
+            restoredOutputCount = prevMsg.outputCount || prevMsg.mediaUrls.length
+            restoredParallelTakes = prevMsg.parallelTakes
+            restoredAspectRatio = prevMsg.aspectRatio as AspectRatio
+            restoredResolution = prevMsg.resolution
           }
 
           const primaryAtt =
@@ -1245,7 +1579,12 @@ export default function Page() {
             attachments: restoredAttachments && restoredAttachments.length > 0 ? restoredAttachments : undefined,
             attachment: primaryAtt,
             mediaUrl: msg.mediaUrl,
-            mediaKind: isVideo ? 'Video' : 'Image',
+            mediaUrls: restoredMediaUrls && restoredMediaUrls.length > 0 ? restoredMediaUrls : (msg.mediaUrl ? [msg.mediaUrl] : undefined),
+            outputCount: restoredOutputCount || (restoredMediaUrls ? restoredMediaUrls.length : (msg.mediaUrl ? 1 : undefined)),
+            parallelTakes: restoredParallelTakes,
+            aspectRatio: restoredAspectRatio || (prevMsg?.aspectRatio as AspectRatio),
+            resolution: restoredResolution || prevMsg?.resolution,
+            mediaKind: isVideo ? 'Video' : (msg.attachmentKind as any) || 'Image',
             storageProvider: msg.storageProvider,
             bunnyPath: msg.bunnyPath,
             mediaMimeType: msg.mediaMimeType,
@@ -1278,7 +1617,18 @@ export default function Page() {
         }
 
         let attachmentsPayload: string | undefined
-        if (m.attachments && m.attachments.length > 0) {
+        if (m.role === 'assistant') {
+          if ((m.mediaUrls && m.mediaUrls.length > 0) || (m.parallelTakes && m.parallelTakes.length > 0)) {
+            attachmentsPayload = JSON.stringify({
+              mediaUrls: m.mediaUrls || (m.mediaUrl ? [m.mediaUrl] : []),
+              outputCount: m.outputCount || (m.mediaUrls ? m.mediaUrls.length : 1),
+              parallelTakes: m.parallelTakes,
+              aspectRatio: m.aspectRatio,
+              resolution: m.resolution,
+              mediaKind: m.mediaKind || (isVideo ? 'Video' : 'Image'),
+            })
+          }
+        } else if (m.attachments && m.attachments.length > 0) {
           const cleanAttachments = m.attachments.map((att) => ({
             name: att.name,
             kind: att.kind,
@@ -1626,29 +1976,85 @@ export default function Page() {
       console.warn('Attachment upload batch notice:', e)
     }
 
-    const primaryActiveAttachment = activeAttachments[0] ?? null
+    const isBranchOrResend = truncateFromIndex !== undefined
+    const isExplicitChain = !isBranchOrResend && (videoTask === 'extend' || videoTask === 'edit')
+    let interactionIdToSend = isExplicitChain ? lastInteractionId : null
 
-    // @TAGs to resolve from Convex: composer honours dismissals; retries re-send the prompt's tags
+    // Auto-attach source video if user asked to extend/edit but didn't explicitly attach a video chip
+    let effectiveAttachments = [...activeAttachments]
+    const hasInitialVideos = effectiveAttachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
+
+    if ((videoTask === 'extend' || videoTask === 'edit') && !hasInitialVideos && !interactionIdToSend) {
+      const lastVideoMsg = [...messages].reverse().find((m) => m.mediaKind === 'Video' && m.mediaUrl)
+      if (lastVideoMsg && lastVideoMsg.mediaUrl) {
+        const targetUrl = lastVideoMsg.mediaUrl
+        const autoAttachment: MediaAttachment = {
+          name: 'source_video.mp4',
+          kind: 'Video',
+          mimeType: 'video/mp4',
+          dataUrl: targetUrl,
+          uploadUrl: targetUrl,
+        }
+        effectiveAttachments.push(autoAttachment)
+        if (lastVideoMsg.interactionId && !interactionIdToSend) {
+          interactionIdToSend = lastVideoMsg.interactionId
+        }
+      }
+    }
+
+    // For video extension: guarantee last_frame.png is available in attachments for seamless visual continuation
+    if (videoTask === 'extend') {
+      const hasImage = effectiveAttachments.some((a) => a.kind === 'Image' || a.name === 'last_frame.png')
+      if (!hasImage) {
+        const vidAttachment = effectiveAttachments.find(
+          (a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)
+        )
+        const vidUrl = vidAttachment?.uploadUrl || vidAttachment?.dataUrl
+        if (vidUrl) {
+          try {
+            const frameData = await captureVideoLastFrame(vidUrl)
+            if (frameData) {
+              effectiveAttachments.push({
+                name: 'last_frame.png',
+                kind: 'Image',
+                mimeType: 'image/png',
+                dataUrl: frameData,
+                uploadUrl: frameData,
+              })
+            }
+          } catch (e) {
+            console.warn('Pre-submit frame capture notice:', e)
+          }
+        }
+      }
+    }
+
+    const primaryEffectiveAttachment = effectiveAttachments[0] ?? null
+
+    // In video mode, reference images should NOT be injected into the video model on tagging
+    const isVideoModeActive = mode === 'video' || model.mode === 'video' || model.id.includes('omni')
     const requestedReferenceTags =
-      overridePrompt === undefined ? promptTags.filter((tag) => !dismissedTags.has(tag)) : extractTags(finalPrompt)
+      isVideoModeActive
+        ? []
+        : overridePrompt === undefined
+          ? promptTags.filter((tag) => !dismissedTags.has(tag))
+          : extractTags(finalPrompt)
 
     const userMessage: Message = {
       role: 'user',
       content: finalPrompt,
-      attachments: activeAttachments.length > 0 ? activeAttachments : undefined,
-      attachment: primaryActiveAttachment ?? undefined,
-      mediaUrl: primaryActiveAttachment?.uploadUrl || primaryActiveAttachment?.dataUrl,
+      attachments: effectiveAttachments.length > 0 ? effectiveAttachments : undefined,
+      attachment: primaryEffectiveAttachment ?? undefined,
+      mediaUrl: primaryEffectiveAttachment?.uploadUrl || primaryEffectiveAttachment?.dataUrl,
       aspectRatio,
       resolution: mode === 'video' ? videoResolution : imageSize,
       stylePreset: selectedStyle ?? undefined,
+      systemPrompt: activeSystemPrompt || undefined,
+      systemRulePreset: isSystemRuleEnabled && systemRuleId !== 'none' ? systemRuleId : undefined,
       model: model.id,
       timestamp: Date.now(),
       referenceTags: requestedReferenceTags.length > 0 ? requestedReferenceTags : undefined,
     }
-
-    const isBranchOrResend = truncateFromIndex !== undefined
-    const isExplicitChain = !isBranchOrResend && (videoTask === 'extend' || videoTask === 'edit')
-    const interactionIdToSend = isExplicitChain ? lastInteractionId : null
 
     // Collect client-known reference items (from Project Assets / projectMedia or Convex) for all requested tags
     const clientReferences = requestedReferenceTags
@@ -1663,27 +2069,32 @@ export default function Page() {
       }))
 
     // Determine clean video task for this request
-    const hasVideos = activeAttachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
-    const imageCount = activeAttachments.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
-    const hasTags = requestedReferenceTags.length > 0
+    const hasVideos = effectiveAttachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
+    const imageCount = effectiveAttachments.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
 
     let taskForRequest = videoTask
     if (isBranchOrResend || (!isExplicitChain && (videoTask === 'extend' || videoTask === 'edit'))) {
       taskForRequest =
-        imageCount > 1 || (hasVideos && imageCount > 0) || (hasTags && imageCount === 0)
-          ? 'reference_to_video'
-          : imageCount === 1
+        imageCount > 0
           ? 'image_to_video'
-          : 'text_to_video'
+          : hasVideos
+            ? 'reference_to_video'
+            : 'text_to_video'
       setVideoTask(taskForRequest)
-    } else if (videoTask === 'image_to_video' && imageCount === 0) {
-      // If image_to_video was set but no direct start-frame image is attached:
-      // If reference tags are used, use reference_to_video; otherwise use text_to_video
-      taskForRequest = hasTags ? 'reference_to_video' : 'text_to_video'
-      setVideoTask(taskForRequest)
-    } else if (!videoTask || (videoTask === 'text_to_video' && (hasTags || imageCount > 1))) {
-      taskForRequest = 'reference_to_video'
-      setVideoTask(taskForRequest)
+    } else if (videoTask === 'extend' && !hasVideos && !interactionIdToSend) {
+      taskForRequest = 'text_to_video'
+      setVideoTask('text_to_video')
+    } else if (imageCount > 0) {
+      // Whenever image attachments are present, Omni model uses image_to_video (or interpolate)
+      if (videoTask === 'text_to_video' || !videoTask) {
+        taskForRequest = 'image_to_video'
+        setVideoTask('image_to_video')
+      }
+    } else if (imageCount === 0 && !hasVideos) {
+      if (videoTask === 'image_to_video' || videoTask === 'reference_to_video') {
+        taskForRequest = 'text_to_video'
+        setVideoTask('text_to_video')
+      }
     }
 
     if (isBranchOrResend) {
@@ -1707,7 +2118,8 @@ export default function Page() {
     }
 
     // PARALLEL API CALL DISPATCH FOR MULTIPLE VIDEO TAKES (Gemini Omni Flash 1.1)
-    if (mode === 'video' && outputCount > 1) {
+    const isVideoRequest = mode === 'video' || model.mode === 'video'
+    if (isVideoRequest && outputCount > 1) {
       const initialTakes: ParallelTakeProgress[] = Array.from({ length: outputCount }, (_, idx) => ({
         index: idx + 1,
         status: 'generating',
@@ -1741,7 +2153,15 @@ export default function Page() {
         const takePromises = Array.from({ length: outputCount }, async (_, idx) => {
           const takeNum = idx + 1
           try {
-            const res = await fetch('/api/chat', {
+            // Stagger parallel requests slightly so Vertex AI does not hit concurrent quota/rate limits
+            if (idx > 0) {
+              await new Promise((r) => setTimeout(r, idx * 1200))
+            }
+
+            // On extension tasks: only Take 1 uses the previous session ID; subsequent takes branch cleanly
+            const takeInteractionId = idx === 0 ? interactionIdToSend : null
+
+            let res = await fetch('/api/chat', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -1757,15 +2177,67 @@ export default function Page() {
                 thinkingLevel,
                 outputCount: 1, // Individual take per parallel API call
                 takeIndex: takeNum,
-                previousInteractionId: interactionIdToSend || undefined,
-                attachments: activeAttachments,
-                attachment: primaryActiveAttachment,
+                previousInteractionId: takeInteractionId || undefined,
+                attachments: effectiveAttachments,
+                attachment: primaryEffectiveAttachment,
                 referenceTags: requestedReferenceTags,
                 references: clientReferences,
+                systemPrompt: activeSystemPrompt || undefined,
               }),
             })
 
-            const data = await res.json().catch(() => null)
+            let data = await res.json().catch(() => null)
+
+            // Auto-retry once on 429 rate limit, concurrency exhaustion, or transient server error
+            const isRetryableError =
+              !res.ok &&
+              (res.status === 429 ||
+                res.status >= 500 ||
+                data?.statusCode === 429 ||
+                data?.error?.toLowerCase().includes('resource') ||
+                data?.error?.toLowerCase().includes('quota') ||
+                data?.error?.toLowerCase().includes('429') ||
+                data?.error?.toLowerCase().includes('speech edit') ||
+                data?.error?.toLowerCase().includes('concurrency'))
+
+            if (isRetryableError) {
+              setParallelTakesProgress((prev) =>
+                prev
+                  ? prev.map((t) =>
+                      t.index === takeNum
+                        ? { ...t, stepText: `[Take 0${takeNum}] Transient notice — retrying standalone take in 3s...` }
+                        : t
+                    )
+                  : null
+              )
+              await new Promise((r) => setTimeout(r, 2500 + idx * 800))
+              res = await fetch('/api/chat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  prompt: finalPrompt,
+                  model: model.id,
+                  mode: 'video',
+                  aspectRatio,
+                  resolution: videoResolution,
+                  task: taskForRequest,
+                  cameraPreset,
+                  audioMood,
+                  imageSize,
+                  thinkingLevel,
+                  outputCount: 1,
+                  takeIndex: takeNum,
+                  previousInteractionId: undefined, // Always standalone branch on retry
+                  attachments: effectiveAttachments,
+                  attachment: primaryEffectiveAttachment,
+                  referenceTags: requestedReferenceTags,
+                  references: clientReferences,
+                  systemPrompt: activeSystemPrompt || undefined,
+                }),
+              })
+              data = await res.json().catch(() => null)
+            }
+
             if (!res.ok || data?.isError || data?.error || !data?.mediaUrl) {
               const err = data?.error || data?.message || `HTTP ${res.status}: Take ${takeNum} failed`
               setParallelTakesProgress((prev) =>
@@ -1878,6 +2350,8 @@ export default function Page() {
         setProjectMedia(currentMedia)
 
         const completedMessages = [...nextMessages, assistantMessage]
+        const newMsgIndex = completedMessages.length - 1
+        setSelectedOutputTabs((prev) => ({ ...prev, [newMsgIndex]: -1 }))
         setMessages(completedMessages)
         void persistMessages(completedMessages)
         return
@@ -1921,10 +2395,11 @@ export default function Page() {
           thinkingLevel,
           outputCount,
           previousInteractionId: interactionIdToSend || undefined,
-          attachments: activeAttachments,
-          attachment: primaryActiveAttachment,
+          attachments: effectiveAttachments,
+          attachment: primaryEffectiveAttachment,
           referenceTags: requestedReferenceTags,
           references: clientReferences,
+          systemPrompt: activeSystemPrompt || undefined,
         }),
       })
 
@@ -1978,6 +2453,7 @@ export default function Page() {
         model: data.model || model.id,
         retryPrompt: finalPrompt,
         interactionId: data.interactionId,
+        systemPrompt: data.systemPrompt || activeSystemPrompt || undefined,
         timestamp: Date.now(),
         ...responseReferenceTags(data),
       }
@@ -2017,6 +2493,10 @@ export default function Page() {
       }
 
       const completedMessages = [...nextMessages, assistantMessage]
+      if (assistantMessage.mediaUrls && assistantMessage.mediaUrls.length > 1) {
+        const newMsgIndex = completedMessages.length - 1
+        setSelectedOutputTabs((prev) => ({ ...prev, [newMsgIndex]: -1 }))
+      }
       setMessages(completedMessages)
       void persistMessages(completedMessages)
     } catch (err: any) {
@@ -2116,10 +2596,8 @@ export default function Page() {
     if (currentMode === 'video') {
       const totalVids = existingVideos
       const totalImgs = existingImages
-      if (totalImgs > 1 || (totalVids > 0 && totalImgs > 0) || (totalVids > 0 && totalImgs === 0)) {
+      if (totalImgs > 0 || totalVids > 0) {
         setVideoTask('reference_to_video')
-      } else if (totalImgs === 1 && totalVids === 0) {
-        setVideoTask('image_to_video')
       }
     }
 
@@ -2415,41 +2893,65 @@ export default function Page() {
         <aside
           className={cn(
             'relative z-30 flex shrink-0 flex-col border-r transition-all duration-200 select-none overflow-hidden',
-            theme === 'dark' ? 'border-white/10 bg-[#101012]' : 'border-black/10 bg-[#EAE5DC]',
-            isSidebarOpen ? 'w-72 sm:w-80' : 'w-0 -translate-x-full border-r-0 opacity-0 pointer-events-none'
+            theme === 'dark' ? 'border-white/5 bg-[#09090b]' : 'border-black/5 bg-[#F9F9FB]',
+            isSidebarOpen ? 'w-64 sm:w-72' : 'w-0 -translate-x-full border-r-0 opacity-0 pointer-events-none'
           )}
         >
           {/* Header */}
-          <div className={cn('flex h-13 items-center justify-between px-4 border-b shrink-0', theme === 'dark' ? 'border-white/10' : 'border-black/10')}>
-            <div className="min-w-0">
-              <div className={cn('flex items-center gap-1.5 font-display font-extrabold tracking-tight text-sm', theme === 'dark' ? 'text-[#F4F0E9]' : 'text-[#0A0A0A]')}>
-                <History className="size-4 text-amber-500 shrink-0" />
-                <span className="truncate">STUDIO CHATS</span>
-              </div>
-              <p className={cn('text-[9px] font-mono opacity-60 truncate', theme === 'dark' ? 'text-[#A8A29E]' : 'text-[#57534E]')}>
-                {activeProject.name}
-              </p>
-            </div>
+          <div className="flex h-12 items-center justify-between px-3 shrink-0">
             <div className="flex items-center gap-1">
               <button
-                onClick={handleStartNewChat}
+                type="button"
+                onClick={() => setSidebarTab('sessions')}
                 className={cn(
-                  'p-1.5 rounded-lg border text-xs font-semibold transition-all shadow-xs cursor-pointer',
-                  theme === 'dark'
-                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20'
-                    : 'bg-amber-50 border-amber-500/30 text-amber-800 hover:bg-amber-100'
+                  'px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer',
+                  sidebarTab === 'sessions'
+                    ? theme === 'dark' ? 'text-white bg-white/10' : 'text-stone-900 bg-black/5'
+                    : 'text-stone-400 hover:text-white'
                 )}
-                title="Start a new blank chat"
               >
-                <MessageSquarePlus className="size-3.5" />
+                Chats
               </button>
               <button
+                type="button"
+                onClick={() => setSidebarTab('references')}
+                className={cn(
+                  'px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer relative',
+                  sidebarTab === 'references'
+                    ? theme === 'dark' ? 'text-white bg-white/10' : 'text-stone-900 bg-black/5'
+                    : 'text-stone-400 hover:text-white'
+                )}
+              >
+                References
+                {referenceLibrary && referenceLibrary.length > 0 && (
+                  <span className="ml-1 text-[10px] opacity-70">({referenceLibrary.length})</span>
+                )}
+                {missingPromptTags.length > 0 && (
+                  <span className="size-1.5 rounded-full bg-red-500 inline-block ml-1" />
+                )}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => setIsSearchOpen((v) => !v)}
+                className={cn(
+                  'p-1.5 rounded-lg text-xs transition-colors cursor-pointer',
+                  isSearchOpen
+                    ? 'text-amber-500 bg-amber-500/10'
+                    : theme === 'dark' ? 'text-stone-400 hover:text-white hover:bg-white/5' : 'text-stone-500 hover:text-black hover:bg-black/5'
+                )}
+                title="Search chats"
+              >
+                <Search className="size-3.5" />
+              </button>
+              <button
+                type="button"
                 onClick={() => setIsSidebarOpen(false)}
                 className={cn(
-                  'p-1.5 rounded-lg border text-xs transition-colors cursor-pointer',
-                  theme === 'dark'
-                    ? 'border-white/10 text-stone-400 hover:text-white hover:bg-white/5'
-                    : 'border-black/10 text-stone-600 hover:text-black hover:bg-black/5'
+                  'p-1.5 rounded-lg text-xs transition-colors cursor-pointer',
+                  theme === 'dark' ? 'text-stone-400 hover:text-white hover:bg-white/5' : 'text-stone-500 hover:text-black hover:bg-black/5'
                 )}
                 title="Close sidebar"
               >
@@ -2458,47 +2960,59 @@ export default function Page() {
             </div>
           </div>
 
-          {/* Sidebar tabs: Saved Chats / References */}
-          <div className={cn('grid grid-cols-2 gap-1 border-b p-2 font-mono shrink-0', theme === 'dark' ? 'border-white/10' : 'border-black/10')}>
-            <button
-              type="button"
-              onClick={() => setSidebarTab('sessions')}
-              aria-pressed={sidebarTab === 'sessions'}
-              className={cn(
-                'relative rounded-lg px-2 py-1.5 text-xs font-bold transition-colors cursor-pointer text-center truncate',
-                sidebarTab === 'sessions'
-                  ? 'bg-amber-500/15 text-amber-500'
-                  : theme === 'dark'
-                    ? 'text-[#A8A29E] hover:bg-white/5 hover:text-[#F4F0E9]'
-                    : 'text-[#57534E] hover:bg-black/5 hover:text-[#0A0A0A]'
-              )}
-            >
-              SAVED CHATS [{allSavedChats.length}]
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarTab('references')}
-              aria-pressed={sidebarTab === 'references'}
-              className={cn(
-                'relative rounded-lg px-2 py-1.5 text-xs font-bold transition-colors cursor-pointer text-center truncate',
-                sidebarTab === 'references'
-                  ? 'bg-amber-500/15 text-amber-500'
-                  : theme === 'dark'
-                    ? 'text-[#A8A29E] hover:bg-white/5 hover:text-[#F4F0E9]'
-                    : 'text-[#57534E] hover:bg-black/5 hover:text-[#0A0A0A]'
-              )}
-            >
-              REFERENCES [{referenceLibrary?.length ?? 0}]
-              {missingPromptTags.length > 0 && (
-                <span className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-red-500 text-[8px] font-black text-white">
-                  {missingPromptTags.length}
-                </span>
-              )}
-            </button>
-          </div>
+          {/* New Chat Button (Prominent, matching reference image) */}
+          {sidebarTab === 'sessions' && (
+            <div className="px-3 pb-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleStartNewChat}
+                className={cn(
+                  'w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border transition-all text-[13px] font-medium cursor-pointer shadow-xs group',
+                  theme === 'dark'
+                    ? 'border-white/10 bg-[#17171a] hover:bg-[#202024] text-[#ECECF1] hover:text-white'
+                    : 'border-black/10 bg-white hover:bg-stone-50 text-stone-800'
+                )}
+                title="Start a new chat"
+              >
+                <Pencil className="size-3.5 text-stone-400 group-hover:text-amber-500 transition-colors" />
+                <span className="flex-1 text-left font-sans">New chat</span>
+              </button>
+            </div>
+          )}
 
-          {/* Tab content */}
-          <div className="p-2.5 flex-1 overflow-y-auto space-y-1.5">
+          {/* Collapsible Search Input */}
+          {sidebarTab === 'sessions' && isSearchOpen && (
+            <div className="px-3 pb-2 shrink-0 animate-in fade-in duration-150">
+              <div className="relative">
+                <Search className="size-3 absolute left-2.5 top-1/2 -translate-y-1/2 opacity-40 pointer-events-none" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={chatSearchQuery}
+                  onChange={(e) => setChatSearchQuery(e.target.value)}
+                  placeholder="Search chats..."
+                  className={cn(
+                    'w-full pl-7 pr-6 py-1.5 text-xs rounded-lg border outline-none font-sans',
+                    theme === 'dark'
+                      ? 'bg-black/60 border-white/10 text-white placeholder-stone-500'
+                      : 'bg-white border-black/10 text-black placeholder-stone-400'
+                  )}
+                />
+                {chatSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setChatSearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 opacity-50 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="size-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Sidebar Chat List / References Content */}
+          <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
             {sidebarTab === 'references' ? (
               <ReferenceLibraryPanel
                 theme={theme}
@@ -2511,32 +3025,8 @@ export default function Page() {
               />
             ) : (
               <>
-                {/* Chat search */}
-                <div className="relative mb-2">
-                  <Search className="size-3 absolute left-2.5 top-1/2 -translate-y-1/2 opacity-40 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={chatSearchQuery}
-                    onChange={(e) => setChatSearchQuery(e.target.value)}
-                    placeholder="Search saved chats..."
-                    className={cn(
-                      'w-full pl-7 pr-6 py-1.5 text-xs rounded-lg border outline-none font-sans',
-                      theme === 'dark' ? 'bg-[#16161C] border-white/10 text-white placeholder-stone-500' : 'bg-white border-black/10 text-black placeholder-stone-400'
-                    )}
-                  />
-                  {chatSearchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setChatSearchQuery('')}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 opacity-50 hover:opacity-100 cursor-pointer"
-                    >
-                      <X className="size-3" />
-                    </button>
-                  )}
-                </div>
-
                 {allSavedChats.length > 0 ? (
-                  <div className="space-y-1.5">
+                  <div className="space-y-0.5">
                     {allSavedChats.map((c) => {
                       const isActive = chatId === c.chatId
                       const isRenaming = renamingChatId === c.chatId
@@ -2553,17 +3043,19 @@ export default function Page() {
                             }
                           }}
                           className={cn(
-                            'group relative w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer shadow-xs',
+                            'group relative w-full flex items-center justify-between px-2.5 py-2 rounded-lg transition-colors cursor-pointer text-[13px]',
                             isActive
-                              ? 'border-amber-500/60 bg-amber-500/10 shadow-sm'
+                              ? theme === 'dark'
+                                ? 'bg-[#202123] text-white font-medium'
+                                : 'bg-black/10 text-stone-950 font-medium'
                               : theme === 'dark'
-                                ? 'border-white/5 bg-[#141418] hover:border-white/20 hover:bg-[#181820]'
-                                : 'border-black/5 bg-white hover:border-black/20 hover:bg-[#FAF8F5]'
+                                ? 'text-[#ECECF1] hover:bg-[#1a1a1e] hover:text-white'
+                                : 'text-stone-700 hover:bg-black/5 hover:text-black'
                           )}
                         >
                           {isRenaming ? (
                             <div
-                              className="flex items-center gap-1.5"
+                              className="flex items-center gap-1.5 w-full"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <input
@@ -2579,7 +3071,7 @@ export default function Page() {
                                   }
                                 }}
                                 className={cn(
-                                  'flex-1 text-xs px-2 py-1 rounded-lg border outline-none font-sans',
+                                  'flex-1 text-[13px] px-2 py-0.5 rounded border outline-none font-sans',
                                   theme === 'dark'
                                     ? 'bg-black border-amber-500 text-white'
                                     : 'bg-white border-amber-500 text-black'
@@ -2588,7 +3080,7 @@ export default function Page() {
                               <button
                                 type="button"
                                 onClick={() => handleSaveChatRename(c.chatId, renamingChatTitle)}
-                                className="p-1 rounded hover:bg-emerald-500/20 text-emerald-500 cursor-pointer"
+                                className="p-1 rounded hover:bg-emerald-500/20 text-emerald-400 cursor-pointer"
                                 title="Save title"
                               >
                                 <Check className="size-3.5" />
@@ -2596,7 +3088,7 @@ export default function Page() {
                               <button
                                 type="button"
                                 onClick={() => setRenamingChatId(null)}
-                                className="p-1 rounded hover:bg-red-500/20 text-red-500 cursor-pointer"
+                                className="p-1 rounded hover:bg-red-500/20 text-red-400 cursor-pointer"
                                 title="Cancel"
                               >
                                 <X className="size-3.5" />
@@ -2604,95 +3096,67 @@ export default function Page() {
                             </div>
                           ) : (
                             <>
-                              <div className="flex items-start justify-between gap-1.5 mb-1">
-                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                                  {isActive && (
-                                    <span className="size-2 rounded-full bg-amber-500 shrink-0 animate-pulse" />
+                              <span className="truncate flex-1 font-sans pr-1 select-none">
+                                {c.title}
+                              </span>
+
+                              {/* Hover action buttons: rename & delete */}
+                              <div
+                                className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 ml-1"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRenamingChatId(c.chatId)
+                                    setRenamingChatTitle(c.title)
+                                  }}
+                                  className={cn(
+                                    'p-1 rounded text-stone-400 hover:text-white transition-colors cursor-pointer',
+                                    theme === 'dark' ? 'hover:bg-white/10' : 'hover:bg-black/5'
                                   )}
-                                  <span
-                                    className={cn(
-                                      'text-xs font-medium truncate font-sans',
-                                      isActive
-                                        ? 'text-amber-500 font-semibold'
-                                        : theme === 'dark'
-                                          ? 'text-[#F4F0E9]'
-                                          : 'text-[#0A0A0A]'
-                                    )}
-                                  >
-                                    {c.title}
-                                  </span>
-                                </div>
-
-                                {/* Hover action buttons: rename & delete */}
-                                <div
-                                  className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                                  onClick={(e) => e.stopPropagation()}
+                                  title="Rename chat"
                                 >
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setRenamingChatId(c.chatId)
-                                      setRenamingChatTitle(c.title)
-                                    }}
-                                    className={cn(
-                                      'p-1 rounded hover:bg-amber-500/20 text-stone-400 hover:text-amber-500 transition-colors cursor-pointer',
-                                      theme === 'dark' ? 'hover:bg-white/10' : 'hover:bg-black/5'
-                                    )}
-                                    title="Rename chat"
-                                  >
-                                    <Pencil className="size-3" />
-                                  </button>
+                                  <Pencil className="size-3" />
+                                </button>
 
-                                  {confirmDeleteChatId === c.chatId ? (
-                                    <div className="flex items-center gap-1 bg-red-500 text-white rounded px-1.5 py-0.5 text-[10px] font-bold">
-                                      <span>Del?</span>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => handleDeleteChat(c.chatId, e)}
-                                        className="hover:underline font-black cursor-pointer"
-                                      >
-                                        Yes
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation()
-                                          setConfirmDeleteChatId(null)
-                                        }}
-                                        className="opacity-75 hover:opacity-100 cursor-pointer"
-                                      >
-                                        No
-                                      </button>
-                                    </div>
-                                  ) : (
+                                {confirmDeleteChatId === c.chatId ? (
+                                  <div className="flex items-center gap-1 bg-red-600 text-white rounded px-1.5 py-0.5 text-[10px] font-bold">
+                                    <span>Del?</span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => handleDeleteChat(c.chatId, e)}
+                                      className="hover:underline cursor-pointer"
+                                    >
+                                      Yes
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        setConfirmDeleteChatId(c.chatId)
+                                        setConfirmDeleteChatId(null)
                                       }}
-                                      className={cn(
-                                        'p-1 rounded hover:bg-red-500/20 text-stone-400 hover:text-red-500 transition-colors cursor-pointer',
-                                        theme === 'dark' ? 'hover:bg-white/10' : 'hover:bg-black/5'
-                                      )}
-                                      title="Delete chat"
+                                      className="opacity-75 hover:opacity-100 cursor-pointer"
                                     >
-                                      <Trash2 className="size-3" />
+                                      No
                                     </button>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="flex items-center justify-between text-[10px] font-mono opacity-60">
-                                <span className="truncate max-w-[120px]">
-                                  {c.model || 'Omni Studio'}
-                                </span>
-                                <span>
-                                  {new Date(c.updatedAt).toLocaleDateString(undefined, {
-                                    month: 'numeric',
-                                    day: 'numeric',
-                                  })}
-                                </span>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setConfirmDeleteChatId(c.chatId)
+                                    }}
+                                    className={cn(
+                                      'p-1 rounded text-stone-400 hover:text-red-400 transition-colors cursor-pointer',
+                                      theme === 'dark' ? 'hover:bg-white/10' : 'hover:bg-black/5'
+                                    )}
+                                    title="Delete chat"
+                                  >
+                                    <Trash2 className="size-3" />
+                                  </button>
+                                )}
                               </div>
                             </>
                           )}
@@ -2701,18 +3165,9 @@ export default function Page() {
                     })}
                   </div>
                 ) : (
-                  <div className="py-12 px-4 text-center space-y-3">
-                    <div className="size-10 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center mx-auto text-amber-500">
-                      <BookmarkPlus className="size-5" />
-                    </div>
-                    <div>
-                      <p className={cn('text-xs font-semibold', theme === 'dark' ? 'text-stone-300' : 'text-stone-700')}>
-                        {chatSearchQuery ? 'No matching chats found' : 'No saved chats yet'}
-                      </p>
-                      <p className={cn('text-[11px] mt-1', theme === 'dark' ? 'text-stone-500' : 'text-stone-400')}>
-                        {chatSearchQuery ? 'Try a different search term' : 'Click "Save Chat" to store your current session here'}
-                      </p>
-                    </div>
+                  <div className="py-12 px-4 text-center space-y-2 text-stone-500 font-sans text-xs">
+                    <p>No saved chats yet</p>
+                    <p className="text-[11px] opacity-60">Start typing a prompt or click &ldquo;New chat&rdquo;</p>
                   </div>
                 )}
               </>
@@ -2722,8 +3177,8 @@ export default function Page() {
           {/* Theme Switcher in Sidebar Footer */}
           <div
             className={cn(
-              'mt-auto p-3 border-t font-mono text-xs flex items-center justify-between gap-2 shrink-0',
-              theme === 'dark' ? 'border-white/10 bg-[#0E0E10]' : 'border-black/10 bg-[#E2DCD2]'
+              'mt-auto p-2.5 border-t font-mono text-xs flex items-center justify-between gap-2 shrink-0',
+              theme === 'dark' ? 'border-white/5 bg-[#09090b]' : 'border-black/5 bg-[#F9F9FB]'
             )}
           >
             <span className={cn('text-[10px] font-bold uppercase tracking-wider', theme === 'dark' ? 'text-stone-400' : 'text-stone-600')}>
@@ -3169,8 +3624,17 @@ export default function Page() {
                           theme === 'dark' ? 'border-white/10' : 'border-black/10'
                         )}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-semibold text-xs text-amber-500">You</span>
+                          {message.systemRulePreset && (
+                            <span
+                              className="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-400 font-mono text-[9px] font-bold flex items-center gap-1"
+                              title={message.systemPrompt ? `Master Rule: ${message.systemPrompt}` : 'Master System Rule applied on top'}
+                            >
+                              <Zap className="size-2.5 fill-amber-400 text-amber-400" />
+                              <span>{findSystemPreset(message.systemRulePreset, customRules)?.name || 'MASTER RULE'}</span>
+                            </span>
+                          )}
                           <span className={cn('text-[11px] font-mono opacity-50', theme === 'dark' ? 'text-stone-400' : 'text-stone-600')}>
                             {new Date(message.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
@@ -3643,10 +4107,10 @@ export default function Page() {
                                 )}
                               >
                                 <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold text-amber-500">
-                                  <LayoutGrid className="size-3.5" />
+                                  {message.mediaKind === 'Video' ? <Film className="size-3.5" /> : <LayoutGrid className="size-3.5" />}
                                   <span>{outputsList.length} {message.mediaKind === 'Video' ? 'PARALLEL VIDEO TAKES' : 'OUTPUTS GENERATED'}:</span>
                                 </div>
-                                <div className="flex items-center gap-1">
+                                <div className="flex items-center gap-1 flex-wrap">
                                   <button
                                     type="button"
                                     onClick={() => setSelectedOutputTabs((prev) => ({ ...prev, [index]: -1 }))}
@@ -3658,10 +4122,10 @@ export default function Page() {
                                           ? 'text-stone-400 hover:text-white hover:bg-white/10'
                                           : 'text-stone-600 hover:text-black hover:bg-black/5'
                                     )}
-                                    title="View 2x2 multi-output grid"
+                                    title="View all takes simultaneously in grid"
                                   >
                                     <LayoutGrid className="size-3" />
-                                    <span>GRID ({outputsList.length})</span>
+                                    <span>ALL TAKES ({outputsList.length})</span>
                                   </button>
                                   {outputsList.map((_, outIdx) => (
                                     <button
@@ -3676,9 +4140,9 @@ export default function Page() {
                                             ? 'text-stone-400 hover:text-white hover:bg-white/10'
                                             : 'text-stone-600 hover:text-black hover:bg-black/5'
                                       )}
-                                      title={`View output #${outIdx + 1} full-size`}
+                                      title={`View take #${outIdx + 1} full-size`}
                                     >
-                                      #{outIdx + 1}
+                                      {message.mediaKind === 'Video' ? `TAKE #${outIdx + 1}` : `#${outIdx + 1}`}
                                     </button>
                                   ))}
                                 </div>
@@ -3689,8 +4153,12 @@ export default function Page() {
                             {hasMultiple && activeTab === -1 ? (
                               <div
                                 className={cn(
-                                  'grid gap-3',
-                                  outputsList.length === 2 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1 sm:grid-cols-2'
+                                  'grid gap-3.5',
+                                  outputsList.length === 2
+                                    ? 'grid-cols-1 md:grid-cols-2'
+                                    : outputsList.length === 3
+                                      ? 'grid-cols-1 md:grid-cols-3'
+                                      : 'grid-cols-1 md:grid-cols-2'
                                 )}
                               >
                                 {outputsList.map((url, outIdx) => {
@@ -3704,10 +4172,10 @@ export default function Page() {
                                       )}
                                     >
                                       {/* Output Number Badge */}
-                                      <div className="absolute top-2 left-2 z-20 flex items-center gap-1 bg-black/80 border border-white/20 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold text-white shadow-md pointer-events-none">
+                                      <div className="absolute top-2 left-2 z-20 flex items-center gap-1 bg-black/85 border border-white/20 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold text-white shadow-md pointer-events-none">
                                         <span className="text-amber-500">#{outIdx + 1}</span>
                                         <span className="opacity-60">/ {outputsList.length}</span>
-                                        {isOutVideo && <span className="text-[9px] text-amber-400/80 uppercase ml-0.5 font-sans font-semibold">Take</span>}
+                                        {isOutVideo && <span className="text-[9px] text-amber-400/90 uppercase ml-0.5 font-sans font-bold">Take</span>}
                                       </div>
 
                                       {/* Fullscreen Expand Button */}
@@ -3722,15 +4190,26 @@ export default function Page() {
                                             aspectRatio: message.aspectRatio,
                                           })
                                         }}
-                                        className="absolute top-2 right-2 z-20 p-1 rounded-md bg-black/80 hover:bg-black text-white hover:text-amber-400 border border-white/20 transition-colors cursor-pointer shadow-md"
+                                        className="absolute top-2 right-2 z-20 p-1.5 rounded-md bg-black/85 hover:bg-black text-white hover:text-amber-400 border border-white/20 transition-colors cursor-pointer shadow-md"
                                         title="Expand to Fullscreen Lightbox"
                                       >
-                                        <Maximize2 className="size-3" />
+                                        <Maximize2 className="size-3.5" />
                                       </button>
 
                                       {/* Media Canvas */}
                                       <div
-                                        className="relative aspect-video sm:aspect-square flex items-center justify-center bg-black/95 overflow-hidden"
+                                        className={cn(
+                                          'relative flex items-center justify-center bg-black/95 overflow-hidden',
+                                          isOutVideo
+                                            ? message.aspectRatio === '9:16'
+                                              ? 'aspect-[9/16] max-h-[520px]'
+                                              : message.aspectRatio === '1:1'
+                                                ? 'aspect-square'
+                                                : message.aspectRatio === '4:3'
+                                                  ? 'aspect-[4/3]'
+                                                  : 'aspect-video'
+                                            : 'aspect-video sm:aspect-square'
+                                        )}
                                         onClick={() => {
                                           if (!isOutVideo) {
                                             setModalMedia({
@@ -3749,7 +4228,7 @@ export default function Page() {
                                             playsInline
                                             preload="metadata"
                                             onClick={(e) => e.stopPropagation()}
-                                            className="w-full h-full object-contain z-10"
+                                            className="w-full h-full object-contain z-10 bg-black"
                                           />
                                         ) : (
                                           <img
@@ -3771,18 +4250,18 @@ export default function Page() {
                                       {/* Action Toolbar on Bottom of Card */}
                                       <div
                                         className={cn(
-                                          'p-2 border-t flex items-center justify-between gap-1 text-[10px] font-mono',
+                                          'p-2.5 border-t flex items-center justify-between gap-1 text-[10px] font-mono',
                                           theme === 'dark' ? 'border-white/10 bg-[#16161A]' : 'border-black/10 bg-[#FBF9F5]'
                                         )}
                                       >
                                         <button
                                           type="button"
                                           onClick={() => setSelectedOutputTabs((prev) => ({ ...prev, [index]: outIdx }))}
-                                          className="px-2 py-1 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold transition-all flex items-center gap-1 cursor-pointer"
-                                          title="Inspect single full view with all studio tools"
+                                          className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold transition-all flex items-center gap-1 cursor-pointer"
+                                          title="Open theater view with full studio tools"
                                         >
-                                          <Eye className="size-2.5" />
-                                          <span>SELECT</span>
+                                          <Eye className="size-3" />
+                                          <span>{isOutVideo ? 'THEATER VIEW' : 'SELECT'}</span>
                                         </button>
 
                                         <div className="flex items-center gap-1">
@@ -3826,6 +4305,19 @@ export default function Page() {
                                             </>
                                           ) : (
                                             <>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setGeneratedTagTarget({
+                                                    url,
+                                                    label: `${message.retryPrompt?.slice(0, 100) || 'Video'} (Take #${outIdx + 1})`,
+                                                  })
+                                                }
+                                                className="p-1 rounded hover:bg-amber-500/20 text-amber-500 transition-colors cursor-pointer"
+                                                title="Save this video in reference library as @TAG"
+                                              >
+                                                <Tag className="size-3" />
+                                              </button>
                                               <button
                                                 type="button"
                                                 onClick={() => handleExtendVideo(message, url)}
@@ -3876,7 +4368,7 @@ export default function Page() {
                                   >
                                     <div className="flex items-center gap-1.5 text-amber-500">
                                       <Check className="size-3" />
-                                      <span>VARIATION #{activeTab + 1} OF {outputsList.length}</span>
+                                      <span>{isSingleVideo ? `TAKE #${activeTab + 1} OF ${outputsList.length} (THEATER FOCUS)` : `VARIATION #${activeTab + 1} OF ${outputsList.length}`}</span>
                                     </div>
                                     <button
                                       type="button"
@@ -3884,7 +4376,7 @@ export default function Page() {
                                       className="hover:text-amber-500 transition-colors flex items-center gap-1 cursor-pointer"
                                     >
                                       <LayoutGrid className="size-2.5" />
-                                      <span>BACK TO GRID VIEW</span>
+                                      <span>VIEW ALL TAKES IN GRID</span>
                                     </button>
                                   </div>
                                 )}
@@ -3992,6 +4484,99 @@ export default function Page() {
                                     <div className="absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity bg-black/80 text-white font-mono text-[10px] px-2.5 py-1 rounded-md flex items-center gap-1 border border-white/20 pointer-events-none">
                                       <Maximize2 className="size-3" />
                                       <span>EXPAND (LIGHTBOX)</span>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* ALL PARALLEL TAKES / VARIATIONS FILMSTRIP (Always visible in single view) */}
+                                {hasMultiple && (
+                                  <div
+                                    className={cn(
+                                      'p-3 border-t space-y-2',
+                                      theme === 'dark' ? 'border-white/10 bg-[#121215]' : 'border-black/10 bg-[#FAF8F5]'
+                                    )}
+                                  >
+                                    <div className="flex items-center justify-between text-[11px] font-mono">
+                                      <div className="flex items-center gap-1.5 font-bold text-amber-500">
+                                        <Layers className="size-3.5" />
+                                        <span>ALL {outputsList.length} PARALLEL TAKES (CLICK TO SWITCH):</span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedOutputTabs((prev) => ({ ...prev, [index]: -1 }))}
+                                        className="text-amber-500 hover:text-amber-400 font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                      >
+                                        <LayoutGrid className="size-3" />
+                                        <span>VIEW ALL IN 2x2 GRID</span>
+                                      </button>
+                                    </div>
+
+                                    <div
+                                      className={cn(
+                                        'grid gap-2',
+                                        outputsList.length === 2
+                                          ? 'grid-cols-2'
+                                          : outputsList.length === 3
+                                            ? 'grid-cols-3'
+                                            : 'grid-cols-2 sm:grid-cols-4'
+                                      )}
+                                    >
+                                      {outputsList.map((takeUrl, takeIdx) => {
+                                        const isSelected = activeTab === takeIdx
+                                        const isTakeVid = isVideoMedia(message.mediaKind, takeUrl)
+                                        return (
+                                          <div
+                                            key={takeIdx}
+                                            onClick={() => setSelectedOutputTabs((prev) => ({ ...prev, [index]: takeIdx }))}
+                                            className={cn(
+                                              'group/reel relative rounded-lg border overflow-hidden cursor-pointer transition-all flex flex-col justify-between',
+                                              isSelected
+                                                ? 'border-amber-500 ring-2 ring-amber-500/40 shadow-md bg-amber-500/5'
+                                                : theme === 'dark'
+                                                  ? 'border-white/15 hover:border-amber-500/60 bg-black/50'
+                                                  : 'border-black/15 hover:border-amber-500/60 bg-white'
+                                            )}
+                                          >
+                                            <div className="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
+                                              {isTakeVid ? (
+                                                <video
+                                                  src={takeUrl}
+                                                  muted
+                                                  playsInline
+                                                  preload="metadata"
+                                                  className="w-full h-full object-cover group-hover/reel:scale-105 transition-transform"
+                                                />
+                                              ) : (
+                                                <img
+                                                  src={takeUrl}
+                                                  alt={`Variation #${takeIdx + 1}`}
+                                                  className="w-full h-full object-cover group-hover/reel:scale-105 transition-transform"
+                                                />
+                                              )}
+                                              {isSelected && (
+                                                <div className="absolute inset-0 bg-amber-500/20 pointer-events-none border border-amber-500 flex items-center justify-center">
+                                                  <span className="bg-amber-500 text-stone-950 font-mono font-bold text-[9px] px-1.5 py-0.5 rounded shadow">
+                                                    ACTIVE
+                                                  </span>
+                                                </div>
+                                              )}
+                                            </div>
+                                            <div
+                                              className={cn(
+                                                'px-2 py-1 flex items-center justify-between text-[10px] font-mono',
+                                                isSelected
+                                                  ? 'bg-amber-500 text-stone-950 font-bold'
+                                                  : theme === 'dark'
+                                                    ? 'bg-[#18181C] text-stone-300'
+                                                    : 'bg-stone-100 text-stone-700'
+                                              )}
+                                            >
+                                              <span>{isTakeVid ? `TAKE #0${takeIdx + 1}` : `VAR #${takeIdx + 1}`}</span>
+                                              {isSelected ? <Check className="size-2.5" /> : <Eye className="size-2.5 opacity-60" />}
+                                            </div>
+                                          </div>
+                                        )
+                                      })}
                                     </div>
                                   </div>
                                 )}
@@ -4293,8 +4878,8 @@ export default function Page() {
                   </div>
                 )}
 
-                {/* 1. Inside Top: Attached Media Cards & Tagged Reference Images */}
-                {(attachments.length > 0 || activeTagRefs.length > 0) && (
+                {/* 1. Inside Top: Attached Media Cards (Uploads / Clips) */}
+                {attachments.length > 0 && (
                   <div className="flex items-center gap-2 overflow-x-auto pb-2 pt-0.5 px-1 no-scrollbar">
                     {/* Direct Uploaded Attachments */}
                     {attachments.map((att, attIdx) => {
@@ -4373,10 +4958,8 @@ export default function Page() {
                                 const next = prev.filter((_, i) => i !== attIdx)
                                 const nextImgs = next.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
                                 const nextVids = next.filter((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
-                                if (nextImgs === 0 && nextVids === 0) {
+                                if (nextImgs === 0 && nextVids === 0 && promptTags.length === 0) {
                                   setVideoTask('text_to_video')
-                                } else if (nextImgs === 1 && nextVids === 0) {
-                                  setVideoTask('image_to_video')
                                 } else {
                                   setVideoTask('reference_to_video')
                                 }
@@ -4391,67 +4974,6 @@ export default function Page() {
                         </div>
                       )
                     })}
-
-                    {/* Tagged Script Reference Images (same card style) */}
-                    {activeTagRefs.map(({ tag, ref }) => (
-                      <div
-                        key={`tag-ref-${tag}`}
-                        onClick={() => {
-                          if (ref.url) {
-                            setModalMedia({
-                              url: ref.url,
-                              kind: 'Image',
-                              title: `@${tag} Reference Image`,
-                            })
-                          }
-                        }}
-                        className={cn(
-                          'group relative size-16 sm:size-18 rounded-xl overflow-hidden shrink-0 cursor-pointer shadow-xs transition-all border',
-                          theme === 'dark'
-                            ? 'bg-black/80 border-amber-500/35 hover:border-amber-400 ring-1 ring-amber-500/20'
-                            : 'bg-black/90 border-amber-500/30 hover:border-amber-500 ring-1 ring-amber-500/20'
-                        )}
-                        title={`Reference @${tag} (click to view)`}
-                      >
-                        {/* Media Preview */}
-                        {ref.url ? (
-                          <img
-                            src={ref.url}
-                            alt={`@${tag}`}
-                            className="size-full object-cover group-hover:scale-105 transition-transform"
-                          />
-                        ) : (
-                          <div className="size-full flex flex-col items-center justify-center bg-stone-900/80 text-amber-400/80 p-1 text-center">
-                            <AtSign className="size-4 mb-0.5 animate-pulse" />
-                            <span className="text-[8px] font-mono leading-tight">@{tag}</span>
-                          </div>
-                        )}
-
-                        {/* Hover expand hint */}
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                          <Maximize2 className="size-3.5 text-white drop-shadow" />
-                        </div>
-
-                        {/* Bottom info pill with amber @TAG */}
-                        <div className="absolute inset-x-1 bottom-1 px-1 py-0.5 rounded-md bg-black/85 backdrop-blur-xs flex items-center gap-1 text-[9px] text-white font-medium truncate pointer-events-none border border-amber-500/30">
-                          <AtSign className="size-2 text-amber-400 shrink-0" />
-                          <span className="truncate text-amber-300 font-mono font-semibold">@{tag}</span>
-                        </div>
-
-                        {/* Close button at top-right on hover: removes tag from input */}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            handleRemoveTag(tag)
-                          }}
-                          className="absolute top-0.5 right-0.5 size-4 rounded-full bg-black/75 hover:bg-black text-white/80 hover:text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-xs"
-                          title={`Remove @${tag} from input`}
-                        >
-                          <X className="size-2.5" />
-                        </button>
-                      </div>
-                    ))}
                   </div>
                 )}
 
@@ -4461,25 +4983,117 @@ export default function Page() {
                   <TagAutocompletePopup
                     theme={theme}
                     query={autocompleteQuery}
-                    references={referenceLibrary ?? []}
+                    references={availableReferenceList}
                     onSelectTag={handleSelectAutocompleteTag}
                     onClose={() => setAutocompleteQuery(null)}
                   />
                 )}
 
-                {/* 3. Textarea with Colored @TAG Highlights */}
+                {/* Master System Rule Directive Pill Bar */}
+                <div
+                  className={cn(
+                    'mx-1 mb-2.5 px-3 py-1.5 rounded-xl border transition-all duration-300 flex items-center justify-between gap-2.5 text-xs font-mono',
+                    isSystemRuleEnabled && systemRuleId !== 'none'
+                      ? theme === 'dark'
+                        ? 'border-amber-500/35 bg-gradient-to-r from-amber-950/30 via-stone-900/60 to-amber-950/20 text-amber-200 shadow-[0_2px_12px_rgba(217,119,6,0.12)]'
+                        : 'border-amber-500/40 bg-gradient-to-r from-amber-500/10 via-white to-amber-500/5 text-amber-950 shadow-xs'
+                      : theme === 'dark'
+                        ? 'border-white/5 bg-stone-900/40 text-stone-400'
+                        : 'border-black/5 bg-stone-100/60 text-stone-600'
+                  )}
+                >
+                  <div
+                    onClick={() => setIsRulesModalOpen(true)}
+                    className="flex items-center gap-2 min-w-0 cursor-pointer group hover:opacity-90 transition-opacity flex-1"
+                    title="Click to browse presets or customize master rules"
+                  >
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Zap
+                        className={cn(
+                          'size-3.5 transition-all duration-200',
+                          isSystemRuleEnabled && systemRuleId !== 'none'
+                            ? 'fill-amber-400 text-amber-400 drop-shadow-[0_0_6px_rgba(245,158,11,0.6)]'
+                            : 'text-stone-500'
+                        )}
+                      />
+                      <span className="font-bold text-[10px] tracking-wider uppercase text-amber-500">
+                        RULE ON TOP
+                      </span>
+                      <span
+                        className={cn(
+                          'px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wide transition-colors',
+                          isSystemRuleEnabled && systemRuleId !== 'none'
+                            ? 'bg-amber-500/25 text-amber-400 border border-amber-500/40'
+                            : 'bg-stone-800 text-stone-400 border border-white/5'
+                        )}
+                      >
+                        {isSystemRuleEnabled && systemRuleId !== 'none'
+                          ? activePresetObj?.badge || 'CUSTOM'
+                          : 'OFF'}
+                      </span>
+                    </div>
+
+                    <span className="truncate text-[11px] font-sans opacity-85 group-hover:text-amber-400 transition-colors">
+                      {isSystemRuleEnabled && systemRuleId !== 'none'
+                        ? `${activePresetObj?.name || 'Custom'}: “${activeSystemPrompt}”`
+                        : 'Direct prompt (No rule injected on top)'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setIsRulesModalOpen(true)}
+                      className={cn(
+                        'text-[10px] font-mono font-medium px-2 py-0.5 rounded transition-all cursor-pointer border',
+                        isSystemRuleEnabled && systemRuleId !== 'none'
+                          ? 'border-amber-500/30 text-amber-400 hover:bg-amber-500/20'
+                          : 'border-transparent text-stone-400 hover:text-stone-200 hover:bg-white/5'
+                      )}
+                    >
+                      Browse Rules
+                    </button>
+                    <TactileSwitch
+                      size="sm"
+                      checked={isSystemRuleEnabled && systemRuleId !== 'none'}
+                      onChange={(enabled) => {
+                        if (enabled) {
+                          if (systemRuleId === 'none') {
+                            handleSelectSystemRule('cinematic_master')
+                          } else {
+                            handleToggleSystemRule(true)
+                          }
+                        } else {
+                          handleToggleSystemRule(false)
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* 3. Textarea with Colored @TAG Highlights in Yellow & Image Hover */}
                 <div className="relative w-full">
                   {prompt && (
                     <div
                       ref={backdropRef}
                       aria-hidden="true"
                       className={cn(
-                        'pointer-events-none absolute inset-0 select-none overflow-hidden whitespace-pre-wrap break-words p-2 font-sans text-sm leading-relaxed m-0 block',
-                        theme === 'dark' ? 'text-white' : 'text-stone-900'
+                        'pointer-events-none absolute inset-0 select-none overflow-hidden whitespace-pre-wrap break-words p-2.5 font-sans text-sm leading-relaxed m-0 block z-10',
+                        theme === 'dark' ? 'text-stone-100' : 'text-stone-900'
                       )}
-                      style={{ wordBreak: 'break-word', lineHeight: '1.625' }}
+                      style={{
+                        wordBreak: 'break-word',
+                        lineHeight: '1.625',
+                        fontFamily: 'inherit',
+                      }}
                     >
-                      {renderHighlightedPrompt(prompt, theme === 'dark')}
+                      {renderHighlightedPrompt(
+                        prompt,
+                        theme === 'dark',
+                        referencesByTag,
+                        setHoveredTagPreview,
+                        () => textareaRef.current?.focus()
+                      )}
                     </div>
                   )}
                   <textarea
@@ -4488,11 +5102,16 @@ export default function Page() {
                     onScroll={(e) => {
                       if (backdropRef.current) {
                         backdropRef.current.scrollTop = e.currentTarget.scrollTop
+                        backdropRef.current.scrollLeft = e.currentTarget.scrollLeft
                       }
+                      setHoveredTagPreview(null)
                     }}
                     onChange={(e) => {
                       const val = e.target.value
                       setPrompt(val)
+                      if (backdropRef.current) {
+                        backdropRef.current.scrollTop = e.target.scrollTop
+                      }
                       const cursor = e.target.selectionStart ?? val.length
                       const textBeforeCursor = val.slice(0, cursor)
                       const match = textBeforeCursor.match(/@([A-Za-z0-9_]*)$/)
@@ -4521,18 +5140,86 @@ export default function Page() {
                           : `Ask Gemini or describe a motion scene... (${videoResolution})`
                     }
                     className={cn(
-                      'relative min-h-[48px] max-h-36 w-full resize-none border-0 bg-transparent p-2 font-sans text-sm leading-relaxed shadow-none outline-none focus:outline-none focus:ring-0 m-0 block',
+                      'relative min-h-[48px] max-h-36 w-full resize-none border-0 bg-transparent p-2.5 font-sans text-sm leading-relaxed shadow-none outline-none focus:outline-none focus:ring-0 m-0 block z-0',
                       prompt ? 'text-transparent' : '',
                       theme === 'dark' ? 'placeholder:text-stone-400' : 'placeholder:text-stone-500'
                     )}
                     style={{
                       WebkitTextFillColor: prompt ? 'transparent' : undefined,
-                      caretColor: theme === 'dark' ? '#f5f5f4' : '#1c1917',
+                      caretColor: '#EAB308',
                       wordBreak: 'break-word',
                       lineHeight: '1.625',
                     }}
                   />
                 </div>
+
+                {/* Interactive @TAG Badges Bar inside prompt box */}
+                {promptTags.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap px-2.5 py-1.5 border-t border-white/5 dark:border-white/5 border-black/5 bg-black/10 dark:bg-black/30">
+                    <span className="text-[9px] font-mono font-bold text-yellow-500 dark:text-yellow-400 flex items-center gap-1 shrink-0">
+                      <AtSign className="size-2.5 text-yellow-400" />
+                      TAGGED REFS ({promptTags.length}):
+                    </span>
+                    {promptTags.map((tag) => {
+                      const ref = referencesByTag.get(tag) || referencesByTag.get(tag.toUpperCase())
+                      const mediaUrl = ref?.url || (ref as any)?.dataUrl
+                      return (
+                        <span
+                          key={`prompt-tag-${tag}`}
+                          onMouseEnter={(e) => {
+                            if (mediaUrl) {
+                              setHoveredTagPreview({
+                                tag: `@${tag}`,
+                                url: mediaUrl,
+                                label: ref?.label,
+                                rect: e.currentTarget.getBoundingClientRect(),
+                              })
+                            }
+                          }}
+                          onMouseLeave={() => setHoveredTagPreview(null)}
+                          onClick={() => {
+                            if (mediaUrl) {
+                              setModalMedia({
+                                url: mediaUrl,
+                                kind: 'Image',
+                                title: `@${tag} Reference Image`,
+                              })
+                            }
+                          }}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border transition-all cursor-pointer select-none',
+                            mediaUrl
+                              ? 'border-yellow-500/40 bg-yellow-500/15 text-yellow-300 dark:text-yellow-400 hover:border-yellow-400 hover:bg-yellow-500/25 shadow-2xs'
+                              : 'border-white/10 bg-stone-800 text-stone-300'
+                          )}
+                          title={`Click to view full image of @${tag}`}
+                        >
+                          {mediaUrl ? (
+                            <img
+                              src={mediaUrl}
+                              alt={tag}
+                              className="size-3.5 rounded object-cover border border-yellow-400/50 shrink-0"
+                            />
+                          ) : (
+                            <span className="size-1.5 rounded-full bg-yellow-400 shrink-0" />
+                          )}
+                          <span>@{tag}</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleRemoveTag(tag)
+                            }}
+                            className="text-stone-400 hover:text-white cursor-pointer ml-0.5"
+                            title={`Remove @${tag}`}
+                          >
+                            <X className="size-2.5" />
+                          </button>
+                        </span>
+                      )
+                    })}
+                  </div>
+                )}
 
                 {/* 4. Bottom Action Bar (Inside the container) */}
                 <div className="flex items-center justify-between pt-1 px-1">
@@ -4574,6 +5261,40 @@ export default function Page() {
                     >
                       <span className="size-1.5 rounded-full bg-amber-500" />
                       <span>{mode === 'image' ? model.badge : `Omni · ${videoResolution}`}</span>
+                    </div>
+
+                    {/* Master Rule quick switch button */}
+                    <div
+                      className={cn(
+                        'hidden sm:flex items-center gap-1.5 text-[11px] pl-2 pr-1.5 py-0.5 rounded-full font-mono border transition-all',
+                        isSystemRuleEnabled && systemRuleId !== 'none'
+                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-400 shadow-[0_0_12px_rgba(217,119,6,0.18)]'
+                          : theme === 'dark'
+                            ? 'border-white/10 bg-white/5 text-stone-400 hover:border-amber-500/30'
+                            : 'border-black/10 bg-black/5 text-stone-600 hover:border-amber-500/30'
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setIsRulesModalOpen(true)}
+                        className="flex items-center gap-1.5 hover:text-amber-400 cursor-pointer"
+                        title="Open Master Rules Manager & Custom Rules"
+                      >
+                        <Zap className={cn('size-3 shrink-0', isSystemRuleEnabled && systemRuleId !== 'none' ? 'fill-amber-400 text-amber-400' : 'text-stone-400')} />
+                        <span className="font-semibold">{isSystemRuleEnabled && systemRuleId !== 'none' ? activePresetObj?.badge || 'ACTIVE' : 'Rule: Off'}</span>
+                      </button>
+                      <TactileSwitch
+                        size="sm"
+                        checked={isSystemRuleEnabled && systemRuleId !== 'none'}
+                        onChange={(val) => {
+                          if (val) {
+                            if (systemRuleId === 'none') handleSelectSystemRule('cinematic_master')
+                            else handleToggleSystemRule(true)
+                          } else {
+                            handleToggleSystemRule(false)
+                          }
+                        }}
+                      />
                     </div>
                   </div>
 
@@ -4676,6 +5397,255 @@ export default function Page() {
             </div>
 
             <div className="p-4 space-y-5 font-mono text-xs">
+              {/* MASTER SYSTEM DIRECTIVE & PRESET RULES (VIDEO & IMAGE) */}
+              <div
+                className={cn(
+                  'p-3.5 rounded-xl border transition-all space-y-3',
+                  isSystemRuleEnabled && systemRuleId !== 'none'
+                    ? 'border-amber-500/40 bg-gradient-to-b from-amber-500/10 via-amber-950/10 to-transparent shadow-[0_0_18px_rgba(217,119,6,0.1)]'
+                    : theme === 'dark'
+                      ? 'border-white/10 bg-[#141416]'
+                      : 'border-black/10 bg-white'
+                )}
+              >
+                {/* Header with Tactile Switch */}
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Zap
+                      className={cn(
+                        'size-4 transition-colors',
+                        isSystemRuleEnabled && systemRuleId !== 'none'
+                          ? 'text-amber-400 fill-amber-400 drop-shadow-[0_0_8px_rgba(245,158,11,0.6)]'
+                          : 'text-stone-400'
+                      )}
+                    />
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={cn(
+                            'font-bold text-[11px] tracking-wide',
+                            isSystemRuleEnabled && systemRuleId !== 'none'
+                              ? 'text-amber-400'
+                              : theme === 'dark'
+                                ? 'text-stone-200'
+                                : 'text-stone-800'
+                          )}
+                        >
+                          MASTER SYSTEM DIRECTIVE
+                        </span>
+                      </div>
+                      <p className={cn('text-[9px] leading-tight', theme === 'dark' ? 'text-stone-400' : 'text-stone-500')}>
+                        Injected on top of prompts for Video & Image models
+                      </p>
+                    </div>
+                  </div>
+
+                  <TactileSwitch
+                    size="md"
+                    checked={isSystemRuleEnabled && systemRuleId !== 'none'}
+                    onChange={(checked) => {
+                      if (checked) {
+                        if (systemRuleId === 'none') {
+                          handleSelectSystemRule('cinematic_master')
+                        } else {
+                          handleToggleSystemRule(true)
+                        }
+                      } else {
+                        handleToggleSystemRule(false)
+                      }
+                    }}
+                  />
+                </div>
+
+                {/* Active Directive Info Card */}
+                {isSystemRuleEnabled && systemRuleId !== 'none' ? (
+                  <div className={cn(
+                    'p-2.5 rounded-lg border text-[10px] space-y-1.5',
+                    theme === 'dark' ? 'border-amber-500/30 bg-black/40' : 'border-amber-500/40 bg-amber-50/70'
+                  )}>
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-bold text-amber-500 truncate">{activePresetObj?.name || 'Custom Rule'}</span>
+                        <span className="text-[8px] font-mono font-bold px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 shrink-0">
+                          {activePresetObj?.badge || 'ACTIVE'}
+                        </span>
+                      </div>
+                      <span className="text-[9px] font-mono text-emerald-400 font-bold flex items-center gap-1 shrink-0">
+                        <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        ACTIVE
+                      </span>
+                    </div>
+                    {activePresetObj?.description && (
+                      <p className="text-[9px] opacity-75 line-clamp-2 font-sans">
+                        {activePresetObj.description}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className={cn(
+                    'p-2.5 rounded-lg border text-[10px] flex items-center justify-between',
+                    theme === 'dark' ? 'border-white/5 bg-stone-900/40 text-stone-400' : 'border-black/5 bg-stone-100/70 text-stone-600'
+                  )}>
+                    <span>Direct Prompt Mode · No rule injected</span>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSystemRule('cinematic_master')}
+                      className="text-[9px] font-bold text-amber-500 hover:underline cursor-pointer"
+                    >
+                      Turn On
+                    </button>
+                  </div>
+                )}
+
+                {/* Manage & Custom Modal Trigger Button */}
+                <button
+                  type="button"
+                  onClick={() => setIsRulesModalOpen(true)}
+                  className={cn(
+                    'w-full py-2 px-3 rounded-lg border text-[10px] font-mono font-bold transition-all flex items-center justify-between cursor-pointer group',
+                    isSystemRuleEnabled && systemRuleId !== 'none'
+                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 shadow-xs'
+                      : theme === 'dark'
+                        ? 'border-white/10 bg-white/5 text-stone-300 hover:bg-white/10'
+                        : 'border-black/10 bg-black/5 text-stone-700 hover:bg-black/10'
+                  )}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Sparkles className="size-3.5 text-amber-400" />
+                    Browse 16+ Rules & Custom Directives
+                  </span>
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/30 text-amber-400 border border-amber-500/30 group-hover:bg-amber-500/30">
+                    {customRules.length > 0 ? `+${customRules.length} Custom` : 'Open'}
+                  </span>
+                </button>
+
+                {/* Quick Rule Selector Buttons */}
+                <div className="space-y-1">
+                  <div className="text-[9px] font-mono font-bold text-stone-400 uppercase tracking-wider">
+                    Quick Presets
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSystemRule('none')}
+                      className={cn(
+                        'p-2 text-left rounded-md border text-[10px] transition-all flex items-center justify-between cursor-pointer',
+                        systemRuleId === 'none' || !isSystemRuleEnabled
+                          ? 'border-[#D97706] bg-[#D97706]/15 font-bold text-[#D97706]'
+                          : theme === 'dark'
+                            ? 'border-white/10 bg-[#161619] text-[#A8A29E] hover:bg-[#1C1C20] hover:text-[#F4F0E9]'
+                            : 'border-black/10 bg-stone-50 text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
+                      )}
+                    >
+                      <span className="truncate">None (Direct)</span>
+                      {(systemRuleId === 'none' || !isSystemRuleEnabled) && <Check className="size-3 text-[#D97706] shrink-0" />}
+                    </button>
+
+                    {/* Show top popular presets & any custom rules */}
+                    {SYSTEM_RULE_PRESETS.slice(0, 5).map((p) => {
+                      const isSelected = systemRuleId === p.id && isSystemRuleEnabled
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => handleSelectSystemRule(p.id)}
+                          className={cn(
+                            'p-2 text-left rounded-md border text-[10px] transition-all flex flex-col justify-between cursor-pointer',
+                            isSelected
+                              ? 'border-[#D97706] bg-[#D97706]/15 font-bold text-[#D97706]'
+                              : theme === 'dark'
+                                ? 'border-white/10 bg-[#161619] text-[#A8A29E] hover:bg-[#1C1C20] hover:text-[#F4F0E9]'
+                                : 'border-black/10 bg-stone-50 text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
+                          )}
+                          title={p.description}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="truncate font-semibold">{p.name}</span>
+                            <span className="text-[8px] font-mono px-1 rounded bg-black/40 text-[#D97706] shrink-0">
+                              {p.badge}
+                            </span>
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* If user has custom rules, show them as quick pills */}
+                  {customRules.length > 0 && (
+                    <div className="pt-1.5 space-y-1">
+                      <div className="text-[8px] font-mono font-bold text-amber-500 uppercase tracking-wider">
+                        My Custom Rules ({customRules.length})
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {customRules.slice(0, 4).map((c) => {
+                          const isSelected = systemRuleId === c.id && isSystemRuleEnabled
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => handleSelectSystemRule(c.id)}
+                              className={cn(
+                                'p-2 text-left rounded-md border text-[10px] transition-all flex items-center justify-between cursor-pointer',
+                                isSelected
+                                  ? 'border-[#D97706] bg-[#D97706]/15 font-bold text-[#D97706]'
+                                  : theme === 'dark'
+                                    ? 'border-white/10 bg-[#161619] text-[#A8A29E] hover:bg-[#1C1C20] hover:text-[#F4F0E9]'
+                                    : 'border-black/10 bg-stone-50 text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
+                              )}
+                              title={c.prompt}
+                            >
+                              <span className="truncate font-semibold">{c.name}</span>
+                              <span className="text-[8px] font-mono px-1 rounded bg-amber-500/20 text-[#D97706] shrink-0">
+                                {c.badge}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Custom / Editable Textarea */}
+                {isSystemRuleEnabled && systemRuleId !== 'none' && (
+                  <div className="mt-2 space-y-1 pt-1.5 border-t border-white/10 dark:border-white/10 border-black/10">
+                    <div className="flex items-center justify-between text-[9px]">
+                      <span className="font-bold text-amber-500 uppercase">EDIT ACTIVE DIRECTIVE</span>
+                      <div className="flex items-center gap-2">
+                        {activePresetObj && customSystemPrompt !== activePresetObj.prompt && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustomSystemPrompt(activePresetObj.prompt)
+                              if (typeof window !== 'undefined') {
+                                localStorage.setItem('gemini_studio_custom_system_prompt', activePresetObj.prompt)
+                              }
+                            }}
+                            className="text-[8px] text-amber-500 hover:underline cursor-pointer"
+                            title="Reset to preset original prompt"
+                          >
+                            [Reset]
+                          </button>
+                        )}
+                        <span className="text-stone-400 font-mono">{customSystemPrompt.length} chars</span>
+                      </div>
+                    </div>
+                    <textarea
+                      value={customSystemPrompt}
+                      onChange={(e) => handleCustomSystemPromptChange(e.target.value)}
+                      rows={3}
+                      placeholder="Write your custom system prompt directive..."
+                      className={cn(
+                        'w-full text-[10px] font-sans p-2 rounded-md border resize-none leading-relaxed focus:outline-none focus:ring-1 focus:ring-amber-500',
+                        theme === 'dark'
+                          ? 'bg-black/60 border-amber-500/30 text-stone-200 placeholder-stone-500'
+                          : 'bg-white border-amber-500/30 text-stone-900 placeholder-stone-400'
+                      )}
+                    />
+                  </div>
+                )}
+              </div>
+
               {/* (01) ENGINE SWITCHER */}
               <div>
                 <div
@@ -4904,8 +5874,29 @@ export default function Page() {
                           setVideoTask(t.id as VideoTask)
                           if (t.id === 'interpolate' && !prompt.includes('<LAST_FRAME>')) {
                             setPrompt((prev) => (prev ? `<FIRST_FRAME> <LAST_FRAME> ${prev}`.trim() : '<FIRST_FRAME> <LAST_FRAME> '))
-                          } else if (t.id === 'extend' && !prompt.includes('Extend')) {
-                            setPrompt((prev) => (prev ? `Extend this video: ${prev}` : ''))
+                          } else if (t.id === 'extend') {
+                            if (!prompt.includes('Extend')) {
+                              setPrompt((prev) => (prev ? `Extend this video: ${prev}` : 'Extend this video: continue the scene seamlessly.'))
+                            }
+                            const hasExistingVideo = attachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
+                            if (!hasExistingVideo) {
+                              const lastVideoMsg = [...messages].reverse().find((m) => m.mediaKind === 'Video' && m.mediaUrl)
+                              if (lastVideoMsg && lastVideoMsg.mediaUrl) {
+                                const targetUrl = lastVideoMsg.mediaUrl
+                                if (lastVideoMsg.interactionId) {
+                                  setLastInteractionId(lastVideoMsg.interactionId)
+                                }
+                                const autoAttachment: MediaAttachment = {
+                                  name: 'source_video.mp4',
+                                  kind: 'Video',
+                                  mimeType: 'video/mp4',
+                                  dataUrl: targetUrl,
+                                  uploadUrl: targetUrl,
+                                }
+                                setAttachments((prev) => [...prev, autoAttachment])
+                                setCopyNotice('Attached latest video for extension (+10s)')
+                              }
+                            }
                           } else if (t.id === 'edit' && !prompt.includes('Keep everything else the same')) {
                             setPrompt((prev) => (prev ? `Keep everything else the same, but ${prev}` : ''))
                           }
@@ -5223,6 +6214,58 @@ export default function Page() {
         >
           <Check className="size-3.5 stroke-[3] shrink-0" />
           <span>{copyNotice}</span>
+        </div>
+      )}
+
+      {/* Full Master System Rules & Custom Directive Modal */}
+      <SystemRulesModal
+        isOpen={isRulesModalOpen}
+        onClose={() => setIsRulesModalOpen(false)}
+        theme={theme}
+        activeRuleId={systemRuleId}
+        isEnabled={isSystemRuleEnabled}
+        customRules={customRules}
+        activePromptText={customSystemPrompt}
+        onSelectRule={handleSelectSystemRule}
+        onToggleEnabled={handleToggleSystemRule}
+        onSaveCustomRule={handleSaveCustomRule}
+        onDeleteCustomRule={handleDeleteCustomRule}
+        onUpdateActivePromptText={handleCustomSystemPromptChange}
+      />
+
+      {/* Floating Hover Reference Image Preview for @TAGs */}
+      {hoveredTagPreview && (
+        <div
+          style={{
+            position: 'fixed',
+            left: hoveredTagPreview.rect.left + hoveredTagPreview.rect.width / 2,
+            top: hoveredTagPreview.rect.top - 8,
+            transform: 'translate(-50%, -100%)',
+            zIndex: 9999,
+          }}
+          className="pointer-events-none flex flex-col items-center animate-in fade-in zoom-in-95 duration-150"
+        >
+          <div className="p-2 rounded-xl bg-stone-950/95 border border-yellow-500/50 shadow-2xl backdrop-blur-md flex flex-col items-center gap-1.5 w-44">
+            <img
+              src={hoveredTagPreview.url}
+              alt={hoveredTagPreview.tag}
+              className="w-full h-28 object-cover rounded-lg border border-white/10 shadow-inner"
+            />
+            <div className="w-full flex items-center justify-between px-0.5">
+              <span className="text-[11px] font-mono font-bold text-yellow-400 truncate">
+                {hoveredTagPreview.tag}
+              </span>
+              <span className="text-[8px] font-mono font-semibold px-1 py-0.5 rounded bg-yellow-500/20 text-yellow-300 border border-yellow-500/30">
+                REF IMAGE
+              </span>
+            </div>
+            {hoveredTagPreview.label && (
+              <span className="text-[9px] font-sans text-stone-300 truncate max-w-full px-0.5 opacity-80 self-start">
+                {hoveredTagPreview.label}
+              </span>
+            )}
+          </div>
+          <div className="w-2.5 h-2.5 bg-stone-950 border-r border-b border-yellow-500/50 rotate-45 -mt-1.5" />
         </div>
       )}
     </main>

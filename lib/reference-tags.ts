@@ -314,17 +314,22 @@ export function resolveOmniTask(
     return 'text_to_video'
   }
 
-  // Single image start-frame animation (1 image, 0 videos, 0 ref tags, and not explicitly asked for reference)
+  // If text_to_video was requested but media/images are present, omni model strictly uses reference_to_video
+  if (requestedTask === 'text_to_video' && (options.referenceCount > 0 || directImages > 0)) {
+    return 'reference_to_video'
+  }
+
+  // Single image start-frame animation only when explicitly asked for image_to_video
   if (
     directImages === 1 &&
     options.referenceCount === 0 &&
     videoCount === 0 &&
-    requestedTask !== 'reference_to_video'
+    requestedTask === 'image_to_video'
   ) {
     return 'image_to_video'
   }
 
-  // When multiple images, combined videos + images, reference tags, or requested reference_to_video:
+  // When multiple images, combined videos + images, reference tags, or default when images are attached:
   // Must explicitly pass 'reference_to_video'!
   return 'reference_to_video'
 }
