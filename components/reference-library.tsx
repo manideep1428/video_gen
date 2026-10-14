@@ -422,7 +422,7 @@ type UploadRow = {
 
 function rowProblem(row: UploadRow, rows: UploadRow[]): string | null {
   const tag = normalizeTag(row.tag)
-  if (!tag) return 'Tag must start with a letter and use 2–64 letters, digits or _'
+  if (!tag) return 'Tag must start with a letter and use 2–64 letters, digits, hyphens or _'
   if (!row.file.type.startsWith('image/')) return 'Only image files can be references'
   if (row.file.size > MAX_REFERENCE_BYTES) return 'Image must be 20 MB or smaller'
   if (rows.some((other) => other.id !== row.id && other.status !== 'done' && normalizeTag(other.tag) === tag)) {
@@ -434,6 +434,7 @@ function rowProblem(row: UploadRow, rows: UploadRow[]): string | null {
 export function ReferenceUploadDialog({
   theme,
   open,
+  projectId,
   presetTag,
   existingTags,
   onClose,
@@ -441,6 +442,7 @@ export function ReferenceUploadDialog({
 }: {
   theme: StudioTheme
   open: boolean
+  projectId?: string
   presetTag?: string
   existingTags: Set<string>
   onClose: () => void
@@ -527,6 +529,7 @@ export function ReferenceUploadDialog({
           const upData = await upRes.json()
           if (upRes.ok && upData.url && upData.bunnyPath) {
             const result = await saveBunnyReference({
+              projectId,
               tag: row.tag,
               label: row.label.trim() || undefined,
               externalUrl: upData.url,
@@ -552,7 +555,7 @@ export function ReferenceUploadDialog({
           })
           if (!response.ok) throw new Error(`Upload failed (HTTP ${response.status})`)
           const { storageId } = await response.json()
-          const result = await saveReference({ tag: row.tag, label: row.label.trim() || undefined, storageId })
+          const result = await saveReference({ projectId, tag: row.tag, label: row.label.trim() || undefined, storageId })
           savedTag = result.tag
         }
 
@@ -776,6 +779,7 @@ export function ReferenceUploadDialog({
 export function GeneratedImageTagDialog({
   theme,
   open,
+  projectId,
   imageUrl,
   initialLabel,
   existingTags,
@@ -784,6 +788,7 @@ export function GeneratedImageTagDialog({
 }: {
   theme: StudioTheme
   open: boolean
+  projectId?: string
   imageUrl?: string
   initialLabel?: string
   existingTags: Set<string>
@@ -818,7 +823,7 @@ export function GeneratedImageTagDialog({
       const response = await fetch('/api/references', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tag: canonicalTag, label: label.trim() || undefined, sourceUrl: imageUrl }),
+        body: JSON.stringify({ projectId, tag: canonicalTag, label: label.trim() || undefined, sourceUrl: imageUrl }),
       })
       const data = await response.json().catch(() => null)
       if (!response.ok) throw new Error(data?.error || `Save failed (HTTP ${response.status})`)

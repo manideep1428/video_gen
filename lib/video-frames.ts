@@ -1,8 +1,43 @@
-import ffmpegPath from 'ffmpeg-static'
 import { execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
+
+/**
+ * Resolves the ffmpeg executable directly from the local filesystem
+ * across Turbopack, Next.js bundler, Bun runtime, Windows, Linux, and macOS
+ * without triggering bundler external module resolution errors.
+ */
+export function getFfmpegBinary(): string | null {
+  const isWin = process.platform === 'win32'
+  const exeName = isWin ? 'ffmpeg.exe' : 'ffmpeg'
+
+  const candidates = [
+    path.join(process.cwd(), 'node_modules', 'ffmpeg-static', exeName),
+    path.join(process.cwd(), '..', 'node_modules', 'ffmpeg-static', exeName),
+  ]
+
+  for (const candidate of candidates) {
+    try {
+      if (candidate && fs.existsSync(candidate)) {
+        return candidate
+      }
+    } catch {
+      // Ignore filesystem access check errors
+    }
+  }
+
+  // Safe fallback to require if available in environment
+  try {
+    const dynamicRequire = (globalThis as any).__non_webpack_require__ ?? (typeof require !== 'undefined' ? require : undefined)
+    if (dynamicRequire) {
+      const p = dynamicRequire('ffmpeg-static')
+      if (typeof p === 'string' && fs.existsSync(p)) return p
+    }
+  } catch {}
+
+  return null
+}
 
 /**
  * Extracts the last frame of an MP4 video as a base64 PNG string using ffmpeg.
@@ -10,7 +45,8 @@ import os from 'os'
  * overcoming Google Gemini Omni's "unable to process speech edits" limitation.
  */
 export async function extractLastFrameFromBase64Video(videoBase64: string): Promise<string | null> {
-  if (!ffmpegPath || !videoBase64) return null
+  const binary = getFfmpegBinary()
+  if (!binary || !videoBase64) return null
 
   const tempDir = os.tmpdir()
   const randomSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -22,13 +58,13 @@ export async function extractLastFrameFromBase64Video(videoBase64: string): Prom
     if (videoBuffer.length === 0) return null
     fs.writeFileSync(tempVidPath, videoBuffer)
 
-    // Seek close to the end (-sseof -0.1s) and extract a single frame
+    // 1. Seek close to EOF (-sseof -0.2s) and extract a single frame
     try {
       execFileSync(
-        ffmpegPath,
+        binary,
         [
           '-y',
-          '-sseof', '-0.1',
+          '-sseof', '-0.2',
           '-i', tempVidPath,
           '-vframes', '1',
           '-q:v', '2',
@@ -37,10 +73,10 @@ export async function extractLastFrameFromBase64Video(videoBase64: string): Prom
         { stdio: 'ignore', timeout: 5000 }
       )
     } catch {
-      // Fallback: Seek to 0s if the video is very short
+      // 2. Fallback: seek to beginning if video is extremely short or -sseof is unsupported
       try {
         execFileSync(
-          ffmpegPath,
+          binary,
           [
             '-y',
             '-i', tempVidPath,
@@ -51,7 +87,7 @@ export async function extractLastFrameFromBase64Video(videoBase64: string): Prom
           { stdio: 'ignore', timeout: 5000 }
         )
       } catch {
-        // Not a valid video stream (e.g. test mock)
+        // Not a valid video stream
       }
     }
 
@@ -61,8 +97,8 @@ export async function extractLastFrameFromBase64Video(videoBase64: string): Prom
         return imgBuf.toString('base64')
       }
     }
-  } catch {
-    // Non-fatal
+  } catch (err) {
+    console.warn('Frame extraction notice:', err)
   } finally {
     try { if (fs.existsSync(tempVidPath)) fs.unlinkSync(tempVidPath) } catch {}
     try { if (fs.existsSync(tempImgPath)) fs.unlinkSync(tempImgPath) } catch {}
@@ -70,3 +106,4 @@ export async function extractLastFrameFromBase64Video(videoBase64: string): Prom
 
   return null
 }
+

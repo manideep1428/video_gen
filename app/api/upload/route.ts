@@ -63,8 +63,8 @@ export async function POST(request: Request) {
     const kind = isVideo ? 'Video' : 'Image'
 
     // MODEL RESTRICTIONS:
-    // Image models (Nano Banana series) strictly reject video
-    if (mode === 'image' && isVideo) {
+    // Image models (Nano Banana series) strictly reject video during chat input
+    if (mode === 'image' && isVideo && !chatId.startsWith('proj-') && chatId !== 'references') {
       return NextResponse.json(
         {
           error: 'Model restriction: Image models (Nano Banana) only support image files. Switch to Gemini Omni for video inputs.',

@@ -255,3 +255,55 @@ describe('resolveOmniTask', () => {
     expect(removeTag('@WARRIOR', 'WARRIOR')).toBe('')
   })
 })
+
+describe('hyphenated and case-insensitive tags (e.g. bg-6)', () => {
+  test('extracts @bg-6 and treats small and capital letters identically', () => {
+    expect(extractTags('Shot of @bg-6 in sunset')).toEqual(['BG_6'])
+    expect(extractTags('Shot of @BG-6 in sunset')).toEqual(['BG_6'])
+    expect(extractTags('Shot of @Bg-6 in sunset')).toEqual(['BG_6'])
+    expect(extractTags('Shot of @bg_6 in sunset')).toEqual(['BG_6'])
+    expect(extractTags('@bg-6 meets @BG-6 and @Bg-6 and @bg_6')).toEqual(['BG_6'])
+  })
+
+  test('extracts multiple hyphenated and mixed-case tags', () => {
+    expect(extractTags('Cut from @bg-6 to @bg-7 with @leo_v1')).toEqual(['BG_6', 'BG_7', 'LEO_V1'])
+  })
+
+  test('binds @bg-6 and @BG-6 identically in Omni prompts', () => {
+    const refs = [{ tag: 'BG_6', label: 'Background 6' }]
+    const outLower = bindOmniReferencePrompt('@bg-6 camera pan left', refs, 'video')
+    expect(outLower).toContain('bg-6 <IMAGE_REF_0> camera pan left')
+    expect(outLower).toContain('<IMAGE_REF_0> = BG_6 (Background 6)')
+
+    const outUpper = bindOmniReferencePrompt('@BG-6 camera pan left', refs, 'video')
+    expect(outUpper).toContain('BG-6 <IMAGE_REF_0> camera pan left')
+
+    const outHyphenStored = bindOmniReferencePrompt('@bg-6 camera pan left', [{ tag: 'bg-6' }], 'video')
+    expect(outHyphenStored).toContain('bg-6 <IMAGE_REF_0> camera pan left')
+  })
+
+  test('plans references case-insensitively with hyphens or underscores', () => {
+    const candidate = { tag: 'bg-6', size: 1000 }
+    const plan = planReferences(['BG_6'], [candidate], 5, 10_000_000)
+    expect(plan.applied.length).toBe(1)
+    expect(plan.applied[0].tag).toBe('bg-6')
+    expect(plan.missing).toEqual([])
+
+    const candidateUpper = { tag: 'BG_6', size: 1000 }
+    const planLower = planReferences(['bg-6'], [candidateUpper], 5, 10_000_000)
+    expect(planLower.applied.length).toBe(1)
+    expect(planLower.missing).toEqual([])
+
+    // Candidate stored without delimiter (e.g. BG6) matches requested @bg-6 and @BG_6
+    const candidateCompact = { tag: 'BG6', size: 1000 }
+    const planFromHyphen = planReferences(['bg-6'], [candidateCompact], 5, 10_000_000)
+    expect(planFromHyphen.applied.length).toBe(1)
+    expect(planFromHyphen.applied[0].tag).toBe('BG6')
+    expect(planFromHyphen.missing).toEqual([])
+
+    const planFromUnderscore = planReferences(['BG_6'], [candidateCompact], 5, 10_000_000)
+    expect(planFromUnderscore.applied.length).toBe(1)
+    expect(planFromUnderscore.applied[0].tag).toBe('BG6')
+    expect(planFromUnderscore.missing).toEqual([])
+  })
+})

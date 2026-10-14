@@ -27,6 +27,7 @@ export default defineSchema({
   // Reference image library: one image per canonical @TAG (e.g. XERATH_V1).
   // Existing rows use Convex file storage; generated images can point to Bunny.
   references: defineTable({
+    projectId: v.optional(v.string()),
     tag: v.string(),
     label: v.optional(v.string()),
     storageId: v.optional(v.id('_storage')),
@@ -39,5 +40,8 @@ export default defineSchema({
     size: v.number(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_tag', ['tag']),
+  })
+    .index('by_tag', ['tag'])
+    .index('by_project', ['projectId'])
+    .index('by_project_tag', ['projectId', 'tag']),
 })

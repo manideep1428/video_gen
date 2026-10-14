@@ -32,6 +32,7 @@ import {
   Layers,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { normalizeTag } from '@/lib/reference-tags'
 import type { ProjectMediaItem } from './project-types'
 import type { StudioTheme } from './reference-library'
 
@@ -138,8 +139,8 @@ export function ProjectMediaGallery({
       setEditingId(null)
       return
     }
-    const tagMatch = trimmed.match(/^@?([A-Za-z0-9_]+)/)
-    const derivedTag = tagMatch ? tagMatch[1].toUpperCase() : undefined
+    const tagMatch = trimmed.match(/^@?([A-Za-z0-9_-]+)/)
+    const derivedTag = tagMatch ? (normalizeTag(tagMatch[1]) ?? tagMatch[1].toUpperCase()) : undefined
     onRenameMedia?.(mediaId, trimmed, derivedTag, editingFolder || undefined)
     setEditingId(null)
     onNotice(`Updated "${trimmed}"`)
@@ -158,8 +159,8 @@ export function ProjectMediaGallery({
     const newItems: ImportItemState[] = validFiles.map((file, idx) => {
       const preview = URL.createObjectURL(file)
       const baseName = file.name.replace(/\.[^/.]+$/, '')
-      const tagMatch = baseName.match(/([A-Za-z][A-Za-z0-9_]{1,63})/)
-      const suggestedTag = tagMatch ? tagMatch[1].toUpperCase() : ''
+      const tagMatch = baseName.match(/([A-Za-z0-9][A-Za-z0-9_-]{0,63})/)
+      const suggestedTag = tagMatch ? (normalizeTag(tagMatch[1]) ?? tagMatch[1].toUpperCase()) : ''
       return {
         id: `import-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         file,
@@ -217,6 +218,9 @@ export function ProjectMediaGallery({
     setBatchCustomFolder('')
     setUploadProgress(null)
     setImportDialogOpen(false)
+    if (fileInputRef.current) {
+      fileInputRef.current.value = ''
+    }
   }
 
   async function handleImportSubmit() {
@@ -230,11 +234,12 @@ export function ProjectMediaGallery({
         setUploadProgress({ current: i + 1, total: importQueue.length })
 
         let mediaUrl = ''
+        const isVideoUpload = item.file.type.startsWith('video/') || kind === 'video'
 
         try {
           const formData = new FormData()
           formData.append('file', item.file)
-          formData.append('mode', kind)
+          formData.append('mode', isVideoUpload ? 'video' : 'image')
           formData.append('chatId', projectId || 'default')
 
           const res = await fetch('/api/upload', {
@@ -259,7 +264,7 @@ export function ProjectMediaGallery({
         }
 
         const cleanTag = item.tag
-          ? item.tag.trim().replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '_').toUpperCase()
+          ? (normalizeTag(item.tag) ?? item.tag.trim().replace(/^@+/, '').toUpperCase())
           : undefined
 
         const cleanFolder = item.folder === '__custom__'
@@ -308,8 +313,8 @@ export function ProjectMediaGallery({
   }
 
   const mediaItems = useMemo(() => {
-    return items.filter((item) => item.kind === kind)
-  }, [items, kind])
+    return items.filter((item) => item.kind === kind && (!item.projectId || !projectId || item.projectId === projectId))
+  }, [items, kind, projectId])
 
   const folderCounts = useMemo(() => {
     const counts: Record<string, number> = { all: mediaItems.length }
@@ -712,7 +717,7 @@ export function ProjectMediaGallery({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4 sm:gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-4 sm:gap-5">
             {filteredItems.map((item) => (
               <div
                 key={item.id}

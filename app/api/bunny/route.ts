@@ -198,6 +198,7 @@ export async function POST(request: Request) {
 
       const label = labelForTag(tag)
       const res = await client.mutation(api.references.saveBunny, {
+        projectId: 'proj-earth-reborn',
         tag,
         label,
         externalUrl: f.url,

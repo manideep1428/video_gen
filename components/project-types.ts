@@ -689,24 +689,57 @@ export function loadProjectMediaFromStorage(projectId: string): ProjectMediaItem
     const raw = localStorage.getItem(`${MEDIA_STORAGE_PREFIX}${projectId}`)
     if (!raw) {
       if (starters.length > 0) {
-        localStorage.setItem(`${MEDIA_STORAGE_PREFIX}${projectId}`, JSON.stringify(starters))
+        try {
+          localStorage.setItem(`${MEDIA_STORAGE_PREFIX}${projectId}`, JSON.stringify(starters))
+        } catch {}
       }
       return starters
     }
     const parsed = JSON.parse(raw)
     if (Array.isArray(parsed)) {
-      // Merge: replace any legacy broken local references with official Bunny CDN starter items
       const map = new Map<string, ProjectMediaItem>()
+      // 1. Load official starter items for this specific project only
       for (const item of starters) {
-        map.set(item.id, item)
+        map.set(item.id, { ...item, projectId })
       }
+      // 2. Load stored items, strictly checking project ownership
       for (const item of parsed) {
-        // Skip old dummy broken uploads that were replaced by Bunny
-        if (item.url && item.url.startsWith('/uploads/ref-17909274319')) continue
-        map.set(item.id, item)
+        if (!item || !item.id || !item.url) continue
+        if (item.url.startsWith('/uploads/ref-17909274319')) continue
+
+        // Project isolation guard:
+        // A) If not proj-earth-reborn, reject Earth Reborn episode starter frames/videos
+        if (projectId !== 'proj-earth-reborn') {
+          if (
+            item.id.startsWith('bunny-frame-') ||
+            item.id.startsWith('bunny-video-') ||
+            item.url.includes('/earth-reborn/episodes/')
+          ) {
+            continue
+          }
+        }
+        // B) If not proj-default-studio, reject Main Studio starter demo showcase items (bunny-gen-1..7)
+        if (projectId !== 'proj-default-studio') {
+          if (item.id.startsWith('bunny-gen-')) {
+            continue
+          }
+        }
+        // C) If item has another projectId, reject
+        if (item.projectId && item.projectId !== projectId) {
+          continue
+        }
+
+        map.set(item.id, {
+          ...item,
+          projectId,
+        })
       }
       const merged = Array.from(map.values())
-      localStorage.setItem(`${MEDIA_STORAGE_PREFIX}${projectId}`, JSON.stringify(merged))
+      try {
+        localStorage.setItem(`${MEDIA_STORAGE_PREFIX}${projectId}`, JSON.stringify(merged))
+      } catch (saveErr) {
+        console.warn(`Storage refresh notice for project ${projectId}:`, saveErr)
+      }
       return merged
     }
   } catch (e) {
@@ -721,22 +754,40 @@ export function saveProjectMediaToStorage(projectId: string, items: ProjectMedia
     localStorage.setItem(`${MEDIA_STORAGE_PREFIX}${projectId}`, JSON.stringify(items))
   } catch (e) {
     console.error(`Failed to save media for project ${projectId}:`, e)
+    // If quota exceeded, sanitize large inline data URLs (>50KB) so project items are not lost
+    try {
+      const sanitized = items.map((item) => {
+        if (item.url && item.url.startsWith('data:') && item.url.length > 50000) {
+          return { ...item, url: '' }
+        }
+        return item
+      })
+      localStorage.setItem(`${MEDIA_STORAGE_PREFIX}${projectId}`, JSON.stringify(sanitized))
+    } catch (fallbackErr) {
+      console.error(`Fallback save also failed for project ${projectId}:`, fallbackErr)
+    }
   }
 }
 
-export function addProjectMediaItem(item: ProjectMediaItem): ProjectMediaItem[] {
-  const current = loadProjectMediaFromStorage(item.projectId)
-  // De-duplicate by URL or ID
-  const existingIdx = current.findIndex((m) => m.id === item.id || (m.url && m.url === item.url))
-  let updated: ProjectMediaItem[]
-  if (existingIdx >= 0) {
-    updated = [...current]
-    updated[existingIdx] = { ...updated[existingIdx], ...item }
-  } else {
-    updated = [item, ...current]
+export function addProjectMediaItems(projectId: string, itemsToAdd: ProjectMediaItem[]): ProjectMediaItem[] {
+  if (!itemsToAdd || itemsToAdd.length === 0) return loadProjectMediaFromStorage(projectId)
+  const current = loadProjectMediaFromStorage(projectId)
+  let updated = [...current]
+  for (const item of itemsToAdd) {
+    const itemWithProj = { ...item, projectId }
+    const existingIdx = updated.findIndex((m) => m.id === itemWithProj.id || (m.url && m.url === itemWithProj.url))
+    if (existingIdx >= 0) {
+      updated[existingIdx] = { ...updated[existingIdx], ...itemWithProj }
+    } else {
+      updated = [itemWithProj, ...updated]
+    }
   }
-  saveProjectMediaToStorage(item.projectId, updated)
+  saveProjectMediaToStorage(projectId, updated)
   return updated
+}
+
+export function addProjectMediaItem(item: ProjectMediaItem): ProjectMediaItem[] {
+  return addProjectMediaItems(item.projectId, [item])
 }
 
 export function deleteProjectMediaItem(projectId: string, mediaId: string): ProjectMediaItem[] {

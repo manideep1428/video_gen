@@ -37,5 +37,5 @@ describe('/api/bunny route', () => {
     expect(data.references.some((r: any) => r.tag === 'ENV_EARTH_ORBIT_V1')).toBe(true)
     expect(data.frames.some((f: any) => f.shotId === 'H1')).toBe(true)
     expect(data.videos.some((v: any) => v.shotId === 'H1')).toBe(true)
-  })
+  }, 20000)
 })

@@ -1,0 +1,161 @@
+import { describe, expect, test, beforeEach } from 'bun:test'
+import {
+  loadProjectMediaFromStorage,
+  saveProjectMediaToStorage,
+  addProjectMediaItem,
+  addProjectMediaItems,
+  deleteProjectMediaItem,
+  updateProjectMediaItem,
+  type ProjectMediaItem,
+} from './project-types'
+
+// Mock browser localStorage for bun test environment
+const mockStorage: Record<string, string> = {}
+;(globalThis as any).localStorage = {
+  getItem: (key: string) => mockStorage[key] ?? null,
+  setItem: (key: string, value: string) => {
+    mockStorage[key] = value
+  },
+  removeItem: (key: string) => {
+    delete mockStorage[key]
+  },
+  clear: () => {
+    for (const k of Object.keys(mockStorage)) delete mockStorage[k]
+  },
+}
+;(globalThis as any).window = globalThis
+
+describe('project-types media storage & asset persistence', () => {
+  beforeEach(() => {
+    globalThis.localStorage.clear()
+  })
+
+  test('imported asset with Bunny uploads CDN URL persists across loads in proj-earth-reborn', () => {
+    const asset: ProjectMediaItem = {
+      id: 'media-upload-test-123',
+      projectId: 'proj-earth-reborn',
+      kind: 'image',
+      url: 'https://gemini-ideas.b-cdn.net/gemini/uploads/2026/10/13/1791234567-character_v1.png',
+      name: 'Character V1',
+      prompt: 'Imported file Character V1',
+      modelId: 'upload',
+      modelName: 'User Upload',
+      folder: 'Characters',
+      createdAt: Date.now(),
+    }
+
+    addProjectMediaItem(asset)
+
+    // Reload from storage as happens on page refresh or project switch
+    const reloaded = loadProjectMediaFromStorage('proj-earth-reborn')
+    const found = reloaded.find((item) => item.id === 'media-upload-test-123')
+
+    expect(found).toBeDefined()
+    expect(found?.name).toBe('Character V1')
+    expect(found?.url).toBe(asset.url)
+    expect(found?.folder).toBe('Characters')
+  })
+
+  test('generated asset with Bunny generated CDN URL persists in proj-earth-reborn', () => {
+    const asset: ProjectMediaItem = {
+      id: 'media-gen-take-1',
+      projectId: 'proj-earth-reborn',
+      kind: 'image',
+      url: 'https://gemini-ideas.b-cdn.net/gemini/generated/2026/10/13/1791234567-gen.png',
+      name: 'Cinematic Take 1',
+      prompt: 'Cinematic scene',
+      modelId: 'gemini-3.1-flash-image',
+      modelName: 'Gemini 3.1 Flash Image',
+      createdAt: Date.now(),
+    }
+
+    addProjectMediaItem(asset)
+
+    const reloaded = loadProjectMediaFromStorage('proj-earth-reborn')
+    const found = reloaded.find((item) => item.id === 'media-gen-take-1')
+
+    expect(found).toBeDefined()
+    expect(found?.name).toBe('Cinematic Take 1')
+  })
+
+  test('custom project retains its imported assets without interference from starter templates', () => {
+    const customProjId = 'proj-custom-999'
+    const asset: ProjectMediaItem = {
+      id: 'media-upload-custom-1',
+      projectId: customProjId,
+      kind: 'image',
+      url: 'https://gemini-ideas.b-cdn.net/gemini/uploads/2026/10/13/logo.png',
+      name: 'Project Logo',
+      prompt: 'Logo asset',
+      modelId: 'upload',
+      modelName: 'User Upload',
+      createdAt: Date.now(),
+    }
+
+    addProjectMediaItem(asset)
+
+    const reloaded = loadProjectMediaFromStorage(customProjId)
+    expect(reloaded.length).toBe(1)
+    expect(reloaded[0].id).toBe('media-upload-custom-1')
+
+    // Ensure Earth Reborn starter items do not leak into custom project
+    expect(reloaded.some((m) => m.id.startsWith('bunny-frame-'))).toBe(false)
+    // Ensure Default Studio starter items do not leak into custom project
+    expect(reloaded.some((m) => m.id.startsWith('bunny-gen-'))).toBe(false)
+  })
+
+  test('batch asset import via addProjectMediaItems saves all items atomically', () => {
+    const items: ProjectMediaItem[] = [
+      {
+        id: 'batch-1',
+        projectId: 'proj-earth-reborn',
+        kind: 'image',
+        url: 'https://gemini-ideas.b-cdn.net/gemini/uploads/2026/10/13/asset-1.png',
+        name: 'Asset 1',
+        createdAt: 100,
+      },
+      {
+        id: 'batch-2',
+        projectId: 'proj-earth-reborn',
+        kind: 'video',
+        url: 'https://gemini-ideas.b-cdn.net/gemini/uploads/2026/10/13/asset-2.mp4',
+        name: 'Asset 2',
+        createdAt: 200,
+      },
+    ]
+
+    addProjectMediaItems('proj-earth-reborn', items)
+
+    const reloaded = loadProjectMediaFromStorage('proj-earth-reborn')
+    expect(reloaded.some((m) => m.id === 'batch-1')).toBe(true)
+    expect(reloaded.some((m) => m.id === 'batch-2')).toBe(true)
+  })
+
+  test('updating and deleting project media updates storage correctly', () => {
+    const asset: ProjectMediaItem = {
+      id: 'media-update-test',
+      projectId: 'proj-earth-reborn',
+      kind: 'image',
+      url: 'https://gemini-ideas.b-cdn.net/gemini/uploads/2026/10/13/update.png',
+      name: 'Before Update',
+      folder: 'Old Folder',
+      createdAt: 500,
+    }
+
+    addProjectMediaItem(asset)
+    updateProjectMediaItem('proj-earth-reborn', 'media-update-test', {
+      name: 'After Update',
+      folder: 'New Folder',
+    })
+
+    let reloaded = loadProjectMediaFromStorage('proj-earth-reborn')
+    let found = reloaded.find((m) => m.id === 'media-update-test')
+    expect(found?.name).toBe('After Update')
+    expect(found?.folder).toBe('New Folder')
+
+    deleteProjectMediaItem('proj-earth-reborn', 'media-update-test')
+    reloaded = loadProjectMediaFromStorage('proj-earth-reborn')
+    found = reloaded.find((m) => m.id === 'media-update-test')
+    expect(found).toBeUndefined()
+  })
+})

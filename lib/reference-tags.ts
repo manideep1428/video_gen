@@ -43,10 +43,10 @@ export function isVideoMedia(kind?: string, url?: string): boolean {
 export type ReferenceMode = keyof typeof MAX_IMAGES_PER_REQUEST
 export type PrimaryMediaKind = 'image' | 'video' | null
 
-// A mention is "@" + letter + [A-Za-z0-9_]*, not glued to a preceding word
+// A mention is "@" + letter + [A-Za-z0-9_-]*, not glued to a preceding word
 // character (so "user@example.com" is ignored). Group 1 = preceding char,
 // group 2 = raw tag body.
-const MENTION_SOURCE = String.raw`(^|[^A-Za-z0-9._%+\-])@([A-Za-z][A-Za-z0-9_]*)`
+export const MENTION_SOURCE = String.raw`(^|[^A-Za-z0-9._%+\-])@([A-Za-z][A-Za-z0-9_-]*)`
 
 /** Normalize user input ("@xerath v1", "Xerath-V1") to a canonical tag, or null if invalid. */
 export function normalizeTag(input: string): string | null {
@@ -110,11 +110,40 @@ export function planReferences<T extends ReferenceCandidate>(
   limit: number,
   byteBudget: number
 ): ReferencePlan<T> {
-  const byTag = new Map(found.map((record) => [record.tag, record]))
+  const byTag = new Map<string, T>()
+  for (const record of found) {
+    const registerCandidate = (k?: string | null) => {
+      if (!k) return
+      byTag.set(k, record)
+      byTag.set(k.toUpperCase(), record)
+      byTag.set(k.toLowerCase(), record)
+      byTag.set(k.replace(/-/g, '_'), record)
+      byTag.set(k.replace(/_/g, '-'), record)
+      byTag.set(k.replace(/-/g, '_').toUpperCase(), record)
+      byTag.set(k.replace(/_/g, '-').toUpperCase(), record)
+      const compact = k.replace(/[_-]/g, '')
+      if (compact) {
+        byTag.set(compact, record)
+        byTag.set(compact.toUpperCase(), record)
+        byTag.set(compact.toLowerCase(), record)
+      }
+    }
+    registerCandidate(record.tag)
+    registerCandidate(normalizeTag(record.tag))
+  }
+
   const plan: ReferencePlan<T> = { applied: [], missing: [], skipped: [] }
   let usedBytes = 0
   for (const tag of requestedTags) {
-    const record = byTag.get(tag)
+    const norm = normalizeTag(tag)
+    const record =
+      (norm ? byTag.get(norm) : undefined) ??
+      byTag.get(tag) ??
+      byTag.get(tag.toUpperCase()) ??
+      byTag.get(tag.toLowerCase()) ??
+      byTag.get(tag.replace(/-/g, '_').toUpperCase()) ??
+      byTag.get(tag.replace(/[_-]/g, '').toUpperCase())
+
     if (!record) {
       plan.missing.push(tag)
     } else if (plan.applied.length >= limit || usedBytes + record.size > byteBudget) {
@@ -157,10 +186,30 @@ export function bindOmniReferencePrompt(
     return prompt + suffix
   }
 
-  const indexByTag = new Map(references.map((ref, index) => [ref.tag, index]))
+  const indexByTag = new Map<string, number>()
+  references.forEach((ref, index) => {
+    const registerIndex = (k?: string | null) => {
+      if (!k) return
+      indexByTag.set(k, index)
+      indexByTag.set(k.toUpperCase(), index)
+      indexByTag.set(k.toLowerCase(), index)
+      indexByTag.set(k.replace(/-/g, '_'), index)
+      indexByTag.set(k.replace(/_/g, '-'), index)
+      indexByTag.set(k.replace(/-/g, '_').toUpperCase(), index)
+      indexByTag.set(k.replace(/_/g, '-').toUpperCase(), index)
+    }
+    registerIndex(ref.tag)
+    registerIndex(normalizeTag(ref.tag))
+  })
+
   const bound = prompt.replace(new RegExp(MENTION_SOURCE, 'g'), (whole, before: string, body: string) => {
-    const tag = normalizeTag(body)
-    const index = tag === null ? undefined : indexByTag.get(tag)
+    const norm = normalizeTag(body)
+    const index =
+      (norm ? indexByTag.get(norm) : undefined) ??
+      indexByTag.get(body) ??
+      indexByTag.get(body.toUpperCase()) ??
+      indexByTag.get(body.toLowerCase()) ??
+      indexByTag.get(body.replace(/-/g, '_').toUpperCase())
     return index === undefined ? whole : `${before}${body} <IMAGE_REF_${index}>`
   })
 

@@ -50,16 +50,33 @@ export async function resolveReferences(
     byteBudget: number
     convexUrl?: string
     clientReferences?: ClientReferenceItem[]
+    projectId?: string
   }
 ): Promise<ReferenceResolution> {
   if (tags.length === 0) return { references: [], applied: [], missing: [], skipped: [] }
 
-  // 1. Index client-provided references by normalized tag
+  // 1. Index client-provided references by normalized tag and all case/hyphen variants
   const clientRefMap = new Map<string, ClientReferenceItem>()
   for (const cr of options.clientReferences ?? []) {
-    const t = normalizeTag(cr.tag)
-    if (t && (cr.url || cr.dataUrl)) {
-      clientRefMap.set(t, cr)
+    if (cr && (cr.url || cr.dataUrl)) {
+      const registerClient = (k?: string | null) => {
+        if (!k) return
+        clientRefMap.set(k, cr)
+        clientRefMap.set(k.toUpperCase(), cr)
+        clientRefMap.set(k.toLowerCase(), cr)
+        clientRefMap.set(k.replace(/-/g, '_'), cr)
+        clientRefMap.set(k.replace(/_/g, '-'), cr)
+        clientRefMap.set(k.replace(/-/g, '_').toUpperCase(), cr)
+        clientRefMap.set(k.replace(/_/g, '-').toUpperCase(), cr)
+        const compact = k.replace(/[_-]/g, '')
+        if (compact) {
+          clientRefMap.set(compact, cr)
+          clientRefMap.set(compact.toUpperCase(), cr)
+          clientRefMap.set(compact.toLowerCase(), cr)
+        }
+      }
+      registerClient(cr.tag)
+      registerClient(normalizeTag(cr.tag))
     }
   }
 
@@ -70,11 +87,30 @@ export async function resolveReferences(
   if (convexUrl) {
     try {
       const client = new ConvexHttpClient(convexUrl)
-      const convexFound = await client.query(api.references.getByTags, { tags })
+      const convexFound = await client.query(api.references.getByTags, {
+        tags,
+        projectId: options.projectId,
+      })
       for (const rec of convexFound ?? []) {
         if (rec?.tag) {
-          const t = normalizeTag(rec.tag)
-          if (t) foundMap.set(t, rec)
+          const registerFound = (k?: string | null) => {
+            if (!k) return
+            foundMap.set(k, rec)
+            foundMap.set(k.toUpperCase(), rec)
+            foundMap.set(k.toLowerCase(), rec)
+            foundMap.set(k.replace(/-/g, '_'), rec)
+            foundMap.set(k.replace(/_/g, '-'), rec)
+            foundMap.set(k.replace(/-/g, '_').toUpperCase(), rec)
+            foundMap.set(k.replace(/_/g, '-').toUpperCase(), rec)
+            const compact = k.replace(/[_-]/g, '')
+            if (compact) {
+              foundMap.set(compact, rec)
+              foundMap.set(compact.toUpperCase(), rec)
+              foundMap.set(compact.toLowerCase(), rec)
+            }
+          }
+          registerFound(rec.tag)
+          registerFound(normalizeTag(rec.tag))
         }
       }
     } catch (convexErr) {
@@ -90,18 +126,31 @@ export async function resolveReferences(
   const candidateRecords: any[] = []
   for (const tag of tags) {
     const norm = normalizeTag(tag)
-    if (!norm) continue
+    const rec =
+      (norm ? foundMap.get(norm) : undefined) ??
+      foundMap.get(tag) ??
+      foundMap.get(tag.toUpperCase()) ??
+      foundMap.get(tag.toLowerCase()) ??
+      foundMap.get(tag.replace(/-/g, '_').toUpperCase()) ??
+      foundMap.get(tag.replace(/[_-]/g, '').toUpperCase())
 
-    if (foundMap.has(norm)) {
-      const rec = foundMap.get(norm)
+    const cr =
+      (norm ? clientRefMap.get(norm) : undefined) ??
+      clientRefMap.get(tag) ??
+      clientRefMap.get(tag.toUpperCase()) ??
+      clientRefMap.get(tag.toLowerCase()) ??
+      clientRefMap.get(tag.replace(/-/g, '_').toUpperCase()) ??
+      clientRefMap.get(tag.replace(/[_-]/g, '').toUpperCase())
+
+    if (rec) {
       candidateRecords.push({
         ...rec,
+        tag: norm ?? rec.tag,
         size: rec.size || 1024 * 500, // 500KB default if missing
       })
-    } else if (clientRefMap.has(norm)) {
-      const cr = clientRefMap.get(norm)!
+    } else if (cr) {
       candidateRecords.push({
-        tag: norm,
+        tag: norm ?? cr.tag,
         url: cr.url || cr.dataUrl,
         label: cr.label,
         mimeType: cr.mimeType || 'image/jpeg',

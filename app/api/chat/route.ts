@@ -218,6 +218,7 @@ export async function POST(request: Request) {
     const clientReferences = Array.isArray(body.references)
       ? body.references.filter((r: any) => r && typeof r.tag === 'string')
       : undefined
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : undefined
 
     const imageSize = typeof body.imageSize === 'string' ? body.imageSize : '1K'
     const thinkingLevel = body.thinkingLevel === 'high' ? 'high' : 'minimal'
@@ -259,6 +260,7 @@ export async function POST(request: Request) {
           limit: Math.max(0, referenceLimit('chat', null) - loadedDirectParts.length),
           byteBudget: MAX_INLINE_REQUEST_BYTES - totalDirectBytes,
           clientReferences,
+          projectId,
         })
       } catch (refErr) {
         return referenceLookupError(refErr, chatModel)
@@ -425,6 +427,7 @@ export async function POST(request: Request) {
           limit: Math.max(0, referenceLimit('image', directSlots > 0 ? 'image' : null) - Math.max(0, directSlots - 1)),
           byteBudget: MAX_INLINE_REQUEST_BYTES - totalDirectBytes,
           clientReferences,
+          projectId,
         })
       } catch (refErr) {
         return referenceLookupError(refErr, imageModel)
@@ -713,6 +716,7 @@ export async function POST(request: Request) {
           limit: Math.max(0, referenceLimit('video', primaryKind) - directImageSlots),
           byteBudget: MAX_INLINE_REQUEST_BYTES - totalDirectBytes,
           clientReferences,
+          projectId,
         })
       } catch (refErr) {
         return referenceLookupError(refErr, 'gemini-omni-1.1-flash')
@@ -804,13 +808,22 @@ export async function POST(request: Request) {
         text: videoPromptText,
       })
 
-      // Configure video response format with user-selected resolution (default: 720p)
-      const responseFormat: any = {
+      // Configure video response format with user-selected resolution (default: 720p).
+      // Vertex AI Gemini Omni Video rule:
+      // "Aspect ratio cannot be set in response format for extend task."
+      // For extend (and edit) tasks, aspect_ratio is strictly disallowed in response_format
+      // because dimensions and aspect ratio are determined by the source video being extended/edited.
+      // It is only allowed for initial generation (text_to_video, image_to_video, reference_to_video).
+      const baseResponseFormat: any = {
         type: 'video',
-        aspect_ratio: omniAspectRatio,
         resolution: videoResolution, // '720p' (default), '1080p', '360p', '4k'
         delivery: 'inline',
       }
+      const responseFormatWithAspect: any = {
+        ...baseResponseFormat,
+        aspect_ratio: omniAspectRatio,
+      }
+      const responseFormat: any = isExtendOrEdit ? baseResponseFormat : responseFormatWithAspect
 
       const inputPayload = inputParts.length === 1 && inputParts[0].type === 'text'
         ? videoPromptText
@@ -885,10 +898,17 @@ export async function POST(request: Request) {
           }
         }
 
+        const isTaskExtendOrEdit =
+          isExtendOrEdit ||
+          effectiveTaskForTake === 'extend' ||
+          effectiveTaskForTake === 'edit' ||
+          usePreviousInteraction
+        const takeResponseFormat = isTaskExtendOrEdit ? baseResponseFormat : responseFormatWithAspect
+
         const payload: any = {
           model: candidateModel,
           input: effectiveInput,
-          response_format: responseFormat,
+          response_format: takeResponseFormat,
           ...(usePreviousInteraction ? { previous_interaction_id: previousInteractionId } : {}),
         }
 
@@ -932,8 +952,8 @@ export async function POST(request: Request) {
 
               const isSpeechErr = mErrStr.toLowerCase().includes('speech edit') || mErrStr.toLowerCase().includes('speech edits')
 
-              // If previousInteractionId failed or speech edit issue, retry as a standalone extend interaction
-              if ((previousInteractionId || isSpeechErr) && loadedVideos.length > 0) {
+              // If previousInteractionId failed (and not a speech edit error), retry as a standalone extend interaction
+              if (previousInteractionId && !isSpeechErr && loadedVideos.length > 0) {
                 try {
                   console.info(`[Take ${takeIndex + 1}] Retrying extend as standalone payload with loaded video...`)
                   const fallbackInputParts = [
@@ -951,7 +971,7 @@ export async function POST(request: Request) {
                   const fallbackPayload: any = {
                     model: candidateModel,
                     input: fallbackInputParts,
-                    response_format: responseFormat,
+                    response_format: baseResponseFormat,
                     generation_config: {
                       video_config: {
                         task: videoTask === 'edit' ? 'edit' : 'extend',
@@ -966,35 +986,54 @@ export async function POST(request: Request) {
                 }
               }
 
-              // If standalone also failed or model rejects speech edits, fall back to image_to_video from last frame
-              if (isExtendOrEdit && loadedImages.length > 0) {
-                try {
-                  console.info(`[Take ${takeIndex + 1}] Falling back to image_to_video from last frame...`)
-                  const imgFallbackPayload: any = {
-                    model: candidateModel,
-                    input: [
-                      {
-                        type: 'image',
-                        data: loadedImages[0].data,
-                        mime_type: loadedImages[0].mimeType || 'image/png',
-                      },
-                      {
-                        type: 'text',
-                        text: promptWithSystem + (directives || ''),
-                      },
-                    ],
-                    response_format: responseFormat,
-                    generation_config: {
-                      video_config: {
-                        task: 'image_to_video',
-                      },
-                    },
+              // Seamless continuation fallback:
+              // When extending a video that contains speech/audio, Google Gemini Omni rejects speech edits ("The model is currently unable to process speech edits").
+              // To solve this, we extract the last frame of the video and use 'image_to_video'.
+              // This creates a seamless visual continuation without triggering speech edit restrictions!
+              if (isExtendOrEdit) {
+                if (loadedImages.length === 0 && loadedVideos.length > 0) {
+                  try {
+                    const frameBase64 = await extractLastFrameFromBase64Video(loadedVideos[0].data)
+                    if (frameBase64) {
+                      loadedImages.push({
+                        data: frameBase64,
+                        mimeType: 'image/png',
+                      })
+                    }
+                  } catch (frameErr) {
+                    console.warn(`[Take ${takeIndex + 1}] Last frame extraction notice:`, frameErr)
                   }
-                  interaction = await videoClient.interactions.create(imgFallbackPayload)
-                  if (interaction) break
-                } catch (imgErr: any) {
-                  console.warn(`[Take ${takeIndex + 1}] Synchronous image_to_video fallback error:`, imgErr?.message || imgErr)
-                  lastErr = imgErr
+                }
+
+                if (loadedImages.length > 0) {
+                  try {
+                    console.info(`[Take ${takeIndex + 1}] Falling back to seamless image_to_video continuation from last frame...`)
+                    const imgFallbackPayload: any = {
+                      model: candidateModel,
+                      input: [
+                        {
+                          type: 'image',
+                          data: loadedImages[0].data,
+                          mime_type: loadedImages[0].mimeType || 'image/png',
+                        },
+                        {
+                          type: 'text',
+                          text: promptWithSystem + (directives || ''),
+                        },
+                      ],
+                      response_format: responseFormatWithAspect,
+                      generation_config: {
+                        video_config: {
+                          task: 'image_to_video',
+                        },
+                      },
+                    }
+                    interaction = await videoClient.interactions.create(imgFallbackPayload)
+                    if (interaction) break
+                  } catch (imgErr: any) {
+                    console.warn(`[Take ${takeIndex + 1}] Synchronous image_to_video fallback error:`, imgErr?.message || imgErr)
+                    lastErr = imgErr
+                  }
                 }
               }
 
@@ -1051,7 +1090,7 @@ export async function POST(request: Request) {
                       text: promptWithSystem + (directives || ''),
                     },
                   ],
-                  response_format: responseFormat,
+                  response_format: baseResponseFormat,
                   generation_config: {
                     video_config: {
                       task: videoTask === 'edit' ? 'edit' : 'extend',
@@ -1080,42 +1119,58 @@ export async function POST(request: Request) {
               interaction?.status === 'failed' &&
               JSON.stringify(interaction.error || '').toLowerCase().includes('speech edit')
 
-            if ((stillSpeechError || isSpeechError) && loadedImages.length > 0) {
-              console.info(`[Take ${takeIndex + 1}] Model cannot edit speech track. Falling back to seamless image_to_video continuation from last frame...`)
-              try {
-                const imgFallbackPayload: any = {
-                  model: candidateModels[0],
-                  input: [
-                    {
-                      type: 'image',
-                      data: loadedImages[0].data,
-                      mime_type: loadedImages[0].mimeType || 'image/png',
-                    },
-                    {
-                      type: 'text',
-                      text: promptWithSystem + (directives || ''),
-                    },
-                  ],
-                  response_format: responseFormat,
-                  generation_config: {
-                    video_config: {
-                      task: 'image_to_video',
-                    },
-                  },
+            if (stillSpeechError || isSpeechError) {
+              if (loadedImages.length === 0 && loadedVideos.length > 0) {
+                try {
+                  const frameBase64 = await extractLastFrameFromBase64Video(loadedVideos[0].data)
+                  if (frameBase64) {
+                    loadedImages.push({
+                      data: frameBase64,
+                      mimeType: 'image/png',
+                    })
+                  }
+                } catch (frameErr) {
+                  console.warn(`[Take ${takeIndex + 1}] Polling fallback frame extraction notice:`, frameErr)
                 }
-                interaction = await videoClient.interactions.create(imgFallbackPayload)
-                let imgPoll = 0
-                while (
-                  interaction &&
-                  (interaction.status === 'in_progress' || interaction.status === 'pending') &&
-                  imgPoll < maxPollAttempts
-                ) {
-                  await new Promise((resolve) => setTimeout(resolve, 2000))
-                  imgPoll++
-                  interaction = await activeClient.interactions.get(interaction.id)
+              }
+
+              if (loadedImages.length > 0) {
+                console.info(`[Take ${takeIndex + 1}] Model cannot edit speech track. Falling back to seamless image_to_video continuation from last frame...`)
+                try {
+                  const imgFallbackPayload: any = {
+                    model: candidateModels[0],
+                    input: [
+                      {
+                        type: 'image',
+                        data: loadedImages[0].data,
+                        mime_type: loadedImages[0].mimeType || 'image/png',
+                      },
+                      {
+                        type: 'text',
+                        text: promptWithSystem + (directives || ''),
+                      },
+                    ],
+                    response_format: responseFormatWithAspect,
+                    generation_config: {
+                      video_config: {
+                        task: 'image_to_video',
+                      },
+                    },
+                  }
+                  interaction = await videoClient.interactions.create(imgFallbackPayload)
+                  let imgPoll = 0
+                  while (
+                    interaction &&
+                    (interaction.status === 'in_progress' || interaction.status === 'pending') &&
+                    imgPoll < maxPollAttempts
+                  ) {
+                    await new Promise((resolve) => setTimeout(resolve, 2000))
+                    imgPoll++
+                    interaction = await activeClient.interactions.get(interaction.id)
+                  }
+                } catch (imgErr) {
+                  console.warn(`[Take ${takeIndex + 1}] Last frame fallback error:`, imgErr)
                 }
-              } catch (imgErr) {
-                console.warn(`[Take ${takeIndex + 1}] Last frame fallback error:`, imgErr)
               }
             }
           }

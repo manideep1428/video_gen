@@ -77,4 +77,58 @@ describe('resolveReferences with clientReferences and local project media', () =
     expect(result.missing).toEqual(['NONEXISTENT_TAG'])
     expect(result.references.length).toBe(0)
   })
+
+  test('resolves @bg-6 tag case-insensitively with clientReferences', async () => {
+    const sampleBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    const dataUrl = `data:image/png;base64,${sampleBase64}`
+
+    // Requested with lowercase and hyphen, stored with uppercase and underscore
+    const result1 = await resolveReferences(['bg-6'], {
+      limit: 5,
+      byteBudget: 20 * 1024 * 1024,
+      convexUrl: undefined,
+      clientReferences: [
+        {
+          tag: 'BG_6',
+          url: dataUrl,
+          label: 'Background 6',
+          mimeType: 'image/png',
+        },
+      ],
+    })
+    expect(result1.applied.length).toBe(1)
+    expect(result1.missing).toEqual([])
+    expect(result1.references[0].data).toBe(sampleBase64)
+
+    // Requested with uppercase and underscore, stored with lowercase and hyphen
+    const result2 = await resolveReferences(['BG_6'], {
+      limit: 5,
+      byteBudget: 20 * 1024 * 1024,
+      convexUrl: undefined,
+      clientReferences: [
+        {
+          tag: 'bg-6',
+          url: dataUrl,
+          label: 'Background 6',
+          mimeType: 'image/png',
+        },
+      ],
+    })
+    // Requested with @bg-6, stored with compact BG6 (no delimiter)
+    const result3 = await resolveReferences(['bg-6'], {
+      limit: 5,
+      byteBudget: 20 * 1024 * 1024,
+      convexUrl: undefined,
+      clientReferences: [
+        {
+          tag: 'BG6',
+          url: dataUrl,
+          label: 'Background 6',
+          mimeType: 'image/png',
+        },
+      ],
+    })
+    expect(result3.applied.length).toBe(1)
+    expect(result3.missing).toEqual([])
+  })
 })

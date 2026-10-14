@@ -65,8 +65,12 @@ export function TagInputBar({
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 min-w-0 flex-1">
           {allAvailableTags.length > 0 ? (
             allAvailableTags.map((ref) => {
-              const isInPrompt = activeTags.includes(ref.tag)
-              const isJustInserted = copiedTag === ref.tag
+              const isInPrompt = activeTags.some(
+                (t) =>
+                  t.toUpperCase() === ref.tag.toUpperCase() ||
+                  t.replace(/-/g, '_').toUpperCase() === ref.tag.replace(/-/g, '_').toUpperCase()
+              )
+              const isJustInserted = copiedTag?.toUpperCase() === ref.tag.toUpperCase()
 
               return (
                 <button
@@ -146,7 +150,11 @@ export function TagInputBar({
           </span>
 
           {activeTags.map((tag) => {
-            const isMissing = missingTags.includes(tag)
+            const isMissing = missingTags.some(
+              (t) =>
+                t.toUpperCase() === tag.toUpperCase() ||
+                t.replace(/-/g, '_').toUpperCase() === tag.replace(/-/g, '_').toUpperCase()
+            )
             return (
               <span
                 key={tag}
@@ -201,19 +209,32 @@ export function TagAutocompletePopup({
 }) {
   const isDark = theme === 'dark'
   const cleaned = query.replace(/^@/, '').toUpperCase()
+  const cleanedUnder = cleaned.replace(/-/g, '_')
+  const cleanedHyphen = cleaned.replace(/_/g, '-')
 
   const matches = useMemo(() => {
     return references
-      .filter((r) => r.tag.toUpperCase().includes(cleaned) || (r.label && r.label.toLowerCase().includes(cleaned.toLowerCase())))
+      .filter((r) => {
+        const itemTag = r.tag.toUpperCase()
+        const itemTagUnder = itemTag.replace(/-/g, '_')
+        const itemTagHyphen = itemTag.replace(/_/g, '-')
+        const itemLabel = (r.label || '').toUpperCase()
+        return (
+          itemTag.includes(cleaned) ||
+          itemTagUnder.includes(cleanedUnder) ||
+          itemTagHyphen.includes(cleanedHyphen) ||
+          itemLabel.includes(cleaned)
+        )
+      })
       .slice(0, 8)
-  }, [references, cleaned])
+  }, [references, cleaned, cleanedUnder, cleanedHyphen])
 
   if (matches.length === 0) return null
 
   return (
     <div
       className={cn(
-        'absolute bottom-full mb-2 left-4 w-72 rounded-xl border p-1.5 shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-100 font-mono backdrop-blur-xl',
+        'absolute bottom-full mb-2 left-2 sm:left-4 w-72 max-w-[calc(100vw-32px)] sm:w-80 rounded-xl border p-1.5 shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-100 font-mono backdrop-blur-xl',
         isDark ? 'border-white/15 bg-[#121216]/95 text-[#F4F0E9]' : 'border-black/15 bg-white/95 text-[#0A0A0A]'
       )}
     >

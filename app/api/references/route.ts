@@ -53,10 +53,11 @@ export async function POST(request: Request) {
   let uploadedPath: string | null = null
   try {
     const body = await request.json()
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : undefined
     const tag = normalizeTag(typeof body.tag === 'string' ? body.tag : '')
     const label = typeof body.label === 'string' ? body.label.trim().slice(0, 120) : undefined
     const sourceUrl = typeof body.sourceUrl === 'string' ? body.sourceUrl.trim() : ''
-    if (!tag) return NextResponse.json({ error: 'Enter a valid @TAG using letters, numbers and underscores.' }, { status: 400 })
+    if (!tag) return NextResponse.json({ error: 'Enter a valid @TAG using letters, numbers, hyphens or underscores.' }, { status: 400 })
     if (!sourceUrl) return NextResponse.json({ error: 'A generated image URL is required.' }, { status: 400 })
 
     const config = getBunnyStorageConfig()
@@ -90,6 +91,7 @@ export async function POST(request: Request) {
     validateImage(bytes, contentType)
     const checksum = createHash('sha256').update(bytes).digest('hex').toUpperCase()
     const result = await convexClient().mutation(api.references.saveBunny, {
+      projectId,
       tag,
       label: label || undefined,
       externalUrl,

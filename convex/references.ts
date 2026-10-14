@@ -15,6 +15,7 @@ async function withUrl(ctx: QueryCtx, reference: Doc<'references'>) {
   const provider = inferredProvider(reference)
   return {
     _id: reference._id,
+    projectId: reference.projectId,
     tag: reference.tag,
     label: reference.label,
     mimeType: reference.mimeType,
@@ -41,7 +42,7 @@ function validBunnyPath(path: string): boolean {
 
 function validatedTag(input: string): string {
   const tag = normalizeTag(input)
-  if (!tag) throw new ConvexError('Tag must start with a letter and use 2-64 letters, digits or underscores.')
+  if (!tag) throw new ConvexError('Tag must start with a letter and use 2-64 letters, digits, hyphens or underscores.')
   return tag
 }
 
@@ -61,6 +62,7 @@ export const generateUploadUrl = mutation({
 /** Attach a manually uploaded Convex file to a tag. */
 export const save = mutation({
   args: {
+    projectId: v.optional(v.string()),
     tag: v.string(),
     label: v.optional(v.string()),
     storageId: v.id('_storage'),
@@ -80,8 +82,16 @@ export const save = mutation({
 
     const label = args.label?.trim().slice(0, MAX_LABEL_LENGTH) || undefined
     const now = Date.now()
-    const existing = await ctx.db.query('references').withIndex('by_tag', (q) => q.eq('tag', tag)).first()
+    const existing = args.projectId
+      ? await ctx.db
+          .query('references')
+          .withIndex('by_project', (q) => q.eq('projectId', args.projectId))
+          .filter((q) => q.eq(q.field('tag'), tag))
+          .first()
+      : await ctx.db.query('references').withIndex('by_tag', (q) => q.eq('tag', tag)).first()
+
     const document = {
+      projectId: args.projectId,
       tag,
       label,
       storageId: args.storageId,
@@ -111,6 +121,7 @@ export const save = mutation({
 /** Upsert a Bunny object as the image for an @TAG. Called by the server-side API route. */
 export const saveBunny = mutation({
   args: {
+    projectId: v.optional(v.string()),
     tag: v.string(),
     label: v.optional(v.string()),
     externalUrl: v.string(),
@@ -130,8 +141,16 @@ export const saveBunny = mutation({
 
     const label = args.label?.trim().slice(0, MAX_LABEL_LENGTH) || undefined
     const now = Date.now()
-    const existing = await ctx.db.query('references').withIndex('by_tag', (q) => q.eq('tag', tag)).first()
+    const existing = args.projectId
+      ? await ctx.db
+          .query('references')
+          .withIndex('by_project', (q) => q.eq('projectId', args.projectId))
+          .filter((q) => q.eq(q.field('tag'), tag))
+          .first()
+      : await ctx.db.query('references').withIndex('by_tag', (q) => q.eq('tag', tag)).first()
+
     const document = {
+      projectId: args.projectId,
       tag,
       label,
       externalUrl: args.externalUrl,
@@ -185,22 +204,85 @@ export const remove = mutation({
   },
 })
 
-/** Full library, sorted by tag, with display URLs and provider metadata. */
+/** Full library, sorted by tag, with display URLs and provider metadata, optionally filtered by project. */
 export const list = query({
-  args: {},
-  handler: async (ctx) => {
-    const references = await ctx.db.query('references').withIndex('by_tag').take(MAX_LIBRARY_SIZE)
+  args: { projectId: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    let references: Doc<'references'>[]
+    if (args.projectId) {
+      references = await ctx.db
+        .query('references')
+        .withIndex('by_project', (q) => q.eq('projectId', args.projectId))
+        .take(MAX_LIBRARY_SIZE)
+
+      if (args.projectId === 'proj-earth-reborn') {
+        const legacy = await ctx.db
+          .query('references')
+          .filter((q) => q.eq(q.field('projectId'), undefined))
+          .take(MAX_LIBRARY_SIZE)
+        const seenIds = new Set(references.map((r) => r._id))
+        for (const leg of legacy) {
+          if (!seenIds.has(leg._id)) {
+            references.push(leg)
+          }
+        }
+      }
+    } else {
+      references = await ctx.db.query('references').withIndex('by_tag').take(MAX_LIBRARY_SIZE)
+    }
     return await Promise.all(references.map((reference) => withUrl(ctx, reference)))
   },
 })
 
-/** Look up references for the @TAGs found in a script. Unknown tags are omitted. */
+/** Look up references for the @TAGs found in a script, optionally scoped to active project. Unknown tags are omitted. */
 export const getByTags = query({
-  args: { tags: v.array(v.string()) },
+  args: {
+    tags: v.array(v.string()),
+    projectId: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     const tags = [...new Set(args.tags.map(normalizeTag).filter((tag): tag is string => tag !== null))].slice(0, MAX_LOOKUP_TAGS)
     const found = await Promise.all(
-      tags.map((tag) => ctx.db.query('references').withIndex('by_tag', (q) => q.eq('tag', tag)).first())
+      tags.map(async (tag) => {
+        const candidates = [
+          tag,
+          tag.replace(/_/g, ''),
+          tag.replace(/_/g, '-'),
+          tag.toLowerCase(),
+          tag.replace(/_/g, '').toLowerCase(),
+          tag.replace(/_/g, '-').toLowerCase(),
+        ]
+        const uniqueCandidates = [...new Set(candidates)]
+
+        if (args.projectId) {
+          for (const cand of uniqueCandidates) {
+            const inProj = await ctx.db
+              .query('references')
+              .withIndex('by_project', (q) => q.eq('projectId', args.projectId))
+              .filter((q) => q.eq(q.field('tag'), cand))
+              .first()
+            if (inProj) return inProj
+          }
+
+          if (args.projectId === 'proj-earth-reborn') {
+            for (const cand of uniqueCandidates) {
+              const legacy = await ctx.db
+                .query('references')
+                .withIndex('by_tag', (q) => q.eq('tag', cand))
+                .filter((q) => q.eq(q.field('projectId'), undefined))
+                .first()
+              if (legacy) return legacy
+            }
+          }
+          return null
+        }
+
+        for (const cand of uniqueCandidates) {
+          const rec = await ctx.db.query('references').withIndex('by_tag', (q) => q.eq('tag', cand)).first()
+          if (rec) return rec
+        }
+        return null
+      })
     )
     return await Promise.all(
       found.filter((reference): reference is Doc<'references'> => reference !== null).map((reference) => withUrl(ctx, reference))

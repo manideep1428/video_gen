@@ -488,6 +488,8 @@ describe('/api/chat credentials segregation (video JSON vs image API key)', () =
     expect(interactionCreateCalls.length).toBe(1)
     const payload = interactionCreateCalls[0]
     expect(payload.previous_interaction_id).toBe('prior-interaction-id-999')
+    // Vertex AI restriction: aspect_ratio must strictly not be sent for extend task
+    expect(payload.response_format?.aspect_ratio).toBeUndefined()
     // Must NOT contain video part or image reference parts in input
     if (Array.isArray(payload.input)) {
       expect(payload.input.some((p: any) => p.type === 'video')).toBe(false)
@@ -519,6 +521,8 @@ describe('/api/chat credentials segregation (video JSON vs image API key)', () =
     expect(interactionCreateCalls.length).toBe(1)
     const payload = interactionCreateCalls[0]
     expect(payload.generation_config?.video_config?.task).toBe('extend')
+    // Vertex AI restriction: aspect_ratio must strictly not be set in response_format for extend task
+    expect(payload.response_format?.aspect_ratio).toBeUndefined()
     expect(payload.input.length).toBe(2)
     expect(payload.input[0].type).toBe('video')
     expect(payload.input[1].type).toBe('text')

@@ -11,8 +11,6 @@ import {
   Video,
   Image as ImageIcon,
   Tag,
-  Sun,
-  Moon,
   Plus,
   X,
   Search,
@@ -30,7 +28,7 @@ export type ViewTab = 'studio' | 'assets' | 'images' | 'videos' | 'references'
 
 interface ProjectHeaderProps {
   theme: StudioTheme
-  onToggleTheme: () => void
+  onToggleTheme?: () => void
   projects: Project[]
   activeProject: Project
   onSelectProject: (projectId: string) => void
@@ -161,7 +159,7 @@ export function ProjectHeader({
             {dropdownOpen && (
               <div
                 className={cn(
-                  'absolute left-0 top-full mt-2 w-72 rounded-xl border p-2 shadow-2xl z-50 animate-in fade-in duration-150',
+                  'absolute left-0 top-full mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border p-2 shadow-2xl z-50 animate-in fade-in duration-150',
                   isDark ? 'border-white/10 bg-[#16161C] text-stone-200' : 'border-black/10 bg-white text-stone-800'
                 )}
               >
@@ -265,7 +263,7 @@ export function ProjectHeader({
         </div>
 
         {/* Center: Clean Simple View Tabs */}
-        <nav className="flex items-center gap-1">
+        <nav className="flex items-center gap-1 shrink-0 overflow-x-auto no-scrollbar py-0.5">
           <div
             className={cn(
               'flex items-center rounded-xl p-1 gap-1 border',
@@ -276,32 +274,34 @@ export function ProjectHeader({
               type="button"
               onClick={() => onChangeView('studio')}
               className={cn(
-                'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
+                'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer',
                 activeView === 'studio'
                   ? 'bg-amber-500 text-black shadow-xs font-bold'
                   : isDark
                     ? 'text-stone-400 hover:text-white hover:bg-white/5'
                     : 'text-stone-600 hover:text-black hover:bg-black/5'
               )}
+              title="Studio"
             >
               <Sparkles className="size-3.5" />
-              <span>Studio</span>
+              <span className="hidden sm:inline">Studio</span>
             </button>
 
             <button
               type="button"
               onClick={() => onChangeView('assets')}
               className={cn(
-                'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
+                'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer',
                 activeView === 'assets'
                   ? 'bg-amber-500 text-black shadow-xs font-bold'
                   : isDark
                     ? 'text-stone-400 hover:text-white hover:bg-white/5'
                     : 'text-stone-600 hover:text-black hover:bg-black/5'
               )}
+              title="Project Assets"
             >
               <FolderTree className="size-3.5" />
-              <span>Assets</span>
+              <span className="hidden sm:inline">Assets</span>
               <span
                 className={cn(
                   'rounded-full px-1.5 py-0.2 text-[10px] font-bold',
@@ -320,16 +320,17 @@ export function ProjectHeader({
               type="button"
               onClick={() => onChangeView('images')}
               className={cn(
-                'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
+                'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer',
                 activeView === 'images'
                   ? 'bg-amber-500 text-black shadow-xs font-bold'
                   : isDark
                     ? 'text-stone-400 hover:text-white hover:bg-white/5'
                     : 'text-stone-600 hover:text-black hover:bg-black/5'
               )}
+              title="Generated Images"
             >
               <ImageIcon className="size-3.5" />
-              <span>Images</span>
+              <span className="hidden sm:inline">Images</span>
               <span
                 className={cn(
                   'rounded-full px-1.5 py-0.2 text-[10px] font-bold',
@@ -348,16 +349,17 @@ export function ProjectHeader({
               type="button"
               onClick={() => onChangeView('videos')}
               className={cn(
-                'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
+                'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer',
                 activeView === 'videos'
                   ? 'bg-amber-500 text-black shadow-xs font-bold'
                   : isDark
                     ? 'text-stone-400 hover:text-white hover:bg-white/5'
                     : 'text-stone-600 hover:text-black hover:bg-black/5'
               )}
+              title="Generated Videos"
             >
               <Video className="size-3.5" />
-              <span>Videos</span>
+              <span className="hidden sm:inline">Videos</span>
               <span
                 className={cn(
                   'rounded-full px-1.5 py-0.2 text-[10px] font-bold',
@@ -376,16 +378,17 @@ export function ProjectHeader({
               type="button"
               onClick={() => onChangeView('references')}
               className={cn(
-                'hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
+                'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer',
                 activeView === 'references'
                   ? 'bg-amber-500 text-black shadow-xs font-bold'
                   : isDark
                     ? 'text-stone-400 hover:text-white hover:bg-white/5'
                     : 'text-stone-600 hover:text-black hover:bg-black/5'
               )}
+              title="@TAG Reference Library"
             >
               <Tag className="size-3.5" />
-              <span>@ Tags</span>
+              <span className="hidden sm:inline">@ Tags</span>
               <span
                 className={cn(
                   'rounded-full px-1.5 py-0.2 text-[10px] font-bold',
@@ -458,49 +461,6 @@ export function ProjectHeader({
               <Sliders className="size-4" />
             </button>
           )}
-
-          {/* Dual Theme Switcher (Light / Dark) */}
-          <div
-            className={cn(
-              'flex items-center rounded-lg p-0.5 border text-xs font-mono transition-all',
-              isDark ? 'border-white/10 bg-[#16161C]' : 'border-black/10 bg-stone-100'
-            )}
-            role="radiogroup"
-            aria-label="Theme mode"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                if (isDark) onToggleTheme()
-              }}
-              className={cn(
-                'flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-all font-semibold cursor-pointer text-xs',
-                !isDark
-                  ? 'bg-white text-stone-900 shadow-xs font-bold border border-black/10'
-                  : 'text-stone-400 hover:text-white'
-              )}
-              title="Switch to Light Mode"
-            >
-              <Sun className={cn('size-3.5', !isDark ? 'text-amber-500 fill-amber-500/20' : 'text-stone-400')} />
-              <span className="hidden sm:inline text-[11px] uppercase tracking-wider">Light</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!isDark) onToggleTheme()
-              }}
-              className={cn(
-                'flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-all font-semibold cursor-pointer text-xs',
-                isDark
-                  ? 'bg-[#22222A] text-white shadow-xs font-bold border border-white/15'
-                  : 'text-stone-600 hover:text-black'
-              )}
-              title="Switch to Dark Mode"
-            >
-              <Moon className={cn('size-3.5', isDark ? 'text-amber-400 fill-amber-400/20' : 'text-stone-500')} />
-              <span className="hidden sm:inline text-[11px] uppercase tracking-wider">Dark</span>
-            </button>
-          </div>
         </div>
       </header>
 

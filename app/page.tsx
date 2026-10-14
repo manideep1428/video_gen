@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useConvex, useMutation, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
-import { extractTags, referenceLimit, type PrimaryMediaKind } from '@/lib/reference-tags'
+import { extractTags, normalizeTag, referenceLimit, type PrimaryMediaKind } from '@/lib/reference-tags'
 import { formatPipelineError } from '@/lib/genai-error'
 import {
   Project,
@@ -30,6 +30,7 @@ import { ProjectHeader, ViewTab } from '@/components/project-header'
 import { ProjectMediaGallery } from '@/components/project-media-gallery'
 import { ProjectAssetsExplorer } from '@/components/project-assets-explorer'
 import { TagAutocompletePopup } from '@/components/tag-input-bar'
+import { ThemeDialog } from '@/components/theme-dialog'
 import {
   GeneratedImageTagDialog,
   ReferenceLibraryPanel,
@@ -295,6 +296,26 @@ function responseReferenceTags(data: any) {
   }
 }
 
+function getReferenceTag(map: Map<string, ReferenceItem> | undefined, tag: string): ReferenceItem | undefined {
+  if (!map || !tag) return undefined
+  const clean = tag.replace(/^@/, '')
+  return (
+    map.get(clean) ||
+    map.get(clean.toUpperCase()) ||
+    map.get(clean.toLowerCase()) ||
+    map.get(clean.replace(/-/g, '_')) ||
+    map.get(clean.replace(/-/g, '_').toUpperCase()) ||
+    map.get(clean.replace(/_/g, '-')) ||
+    map.get(clean.replace(/_/g, '-').toUpperCase()) ||
+    map.get(clean.replace(/[_-]/g, '')) ||
+    map.get(clean.replace(/[_-]/g, '').toUpperCase())
+  )
+}
+
+function hasReferenceTag(map: Map<string, ReferenceItem> | undefined, tag: string): boolean {
+  return Boolean(getReferenceTag(map, tag))
+}
+
 function renderHighlightedPrompt(
   text: string,
   isDark: boolean,
@@ -303,14 +324,13 @@ function renderHighlightedPrompt(
   onTagClick?: (tag: string) => void
 ) {
   if (!text) return null
-  const parts = text.split(/(@[A-Za-z][A-Za-z0-9_]*)/g)
+  const parts = text.split(/(@[A-Za-z0-9][A-Za-z0-9_-]*)/g)
   return (
     <>
       {parts.map((part, index) => {
         if (part.startsWith('@') && part.length > 1) {
           const rawTag = part.slice(1)
-          const normTag = rawTag.toUpperCase()
-          const ref = referencesByTag?.get(normTag) || referencesByTag?.get(rawTag)
+          const ref = getReferenceTag(referencesByTag, rawTag)
           const mediaUrl = ref?.url || (ref as any)?.dataUrl
           const label = ref?.label
 
@@ -385,6 +405,7 @@ export default function Page() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true)
   const [isParamsOpen, setIsParamsOpen] = useState(false)
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
+  const [isThemeModalOpen, setIsThemeModalOpen] = useState(false)
 
   useEffect(() => {
     setMounted(true)
@@ -443,13 +464,16 @@ export default function Page() {
     }
   }, [])
 
-  const toggleTheme = () => {
-    const next = theme === 'dark' ? 'light' : 'dark'
-    setTheme(next)
+  const setThemeMode = (mode: 'dark' | 'light') => {
+    setTheme(mode)
     if (typeof window !== 'undefined') {
-      localStorage.setItem('gemini_studio_theme', next)
-      document.documentElement.classList.toggle('dark', next === 'dark')
+      localStorage.setItem('gemini_studio_theme', mode)
+      document.documentElement.classList.toggle('dark', mode === 'dark')
     }
+  }
+
+  const toggleTheme = () => {
+    setThemeMode(theme === 'dark' ? 'light' : 'dark')
   }
 
   // ------------------------------------------------------------------
@@ -476,12 +500,21 @@ export default function Page() {
     }
   }, [activeProjectId])
 
-  const projectImages = useMemo(() => projectMedia.filter((m) => m.kind === 'image'), [projectMedia])
-  const projectVideos = useMemo(() => projectMedia.filter((m) => m.kind === 'video'), [projectMedia])
+  const projectImages = useMemo(
+    () => projectMedia.filter((m) => m.kind === 'image' && (!m.projectId || m.projectId === activeProjectId)),
+    [projectMedia, activeProjectId]
+  )
+  const projectVideos = useMemo(
+    () => projectMedia.filter((m) => m.kind === 'video' && (!m.projectId || m.projectId === activeProjectId)),
+    [projectMedia, activeProjectId]
+  )
 
   function handleSelectProject(projectId: string) {
     setActiveProjectId(projectId)
     saveActiveProjectId(projectId)
+    setProjectMedia(loadProjectMediaFromStorage(projectId))
+    setProjectFolders(loadProjectFolders(projectId))
+    setAttachments([])
     const found = projects.find((p) => p.id === projectId)
     if (found?.activeChatId) {
       setChatId(found.activeChatId)
@@ -558,11 +591,11 @@ export default function Page() {
     const textAfterCursor = val.slice(cursor)
 
     let replaced: string
-    if (/@([A-Za-z0-9_]*)$/.test(textBeforeCursor)) {
-      const replacedBefore = textBeforeCursor.replace(/@([A-Za-z0-9_]*)$/, `@${tag} `)
+    if (/@([A-Za-z0-9_-]*)$/.test(textBeforeCursor)) {
+      const replacedBefore = textBeforeCursor.replace(/@([A-Za-z0-9_-]*)$/, `@${tag} `)
       replaced = replacedBefore + textAfterCursor
     } else {
-      replaced = val.replace(/@([A-Za-z0-9_]*)$/, `@${tag} `)
+      replaced = val.replace(/@([A-Za-z0-9_-]*)$/, `@${tag} `)
       if (replaced === val) {
         replaced = val ? `${val.trimEnd()} @${tag} ` : `@${tag} `
       }
@@ -584,62 +617,66 @@ export default function Page() {
   // Auto-index assistant media into active project media gallery with prompt tag names (handles single and multi-output up to 4)
   useEffect(() => {
     if (!activeProject?.id || !messages.length) return
+    const currentStored = loadProjectMediaFromStorage(activeProject.id)
+    const storedUrls = new Set(currentStored.map((pm) => pm.url).filter(Boolean))
     let anyAdded = false
+
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i]
       if (m.role === 'assistant' && !m.isError) {
-        const urlsToProcess: string[] =
+        const urlsToProcess = (
           Array.isArray(m.mediaUrls) && m.mediaUrls.length > 0
             ? m.mediaUrls
             : m.mediaUrl
               ? [m.mediaUrl]
               : []
+        ).filter((u): u is string => typeof u === 'string' && Boolean(u.trim()))
 
         for (let uIdx = 0; uIdx < urlsToProcess.length; uIdx++) {
           const curUrl = urlsToProcess[uIdx]
+          if (storedUrls.has(curUrl)) continue
+
           const isVideo = isVideoMedia(m.mediaKind, curUrl)
-          const exists = projectMedia.some((pm) => pm.url === curUrl)
-          if (!exists) {
-            const prevUserMsg = i > 0 && messages[i - 1].role === 'user' ? messages[i - 1] : null
-            const rawPrompt = m.retryPrompt || prevUserMsg?.content || ''
-            const extracted = extractTags(rawPrompt)
-            const tags = m.appliedReferenceTags && m.appliedReferenceTags.length > 0 ? m.appliedReferenceTags : extracted
+          const prevUserMsg = i > 0 && messages[i - 1].role === 'user' ? messages[i - 1] : null
+          const rawPrompt = m.retryPrompt || prevUserMsg?.content || ''
+          const extracted = extractTags(rawPrompt)
+          const tags = m.appliedReferenceTags && m.appliedReferenceTags.length > 0 ? m.appliedReferenceTags : extracted
 
-            let mediaName = ''
-            const varSuffix = urlsToProcess.length > 1 ? ` (#${uIdx + 1})` : ''
-            if (tags.length > 0) {
-              mediaName = `${tags.map((t) => `@${t}`).join(' · ')}${varSuffix}`
-            } else if (rawPrompt.trim()) {
-              mediaName = `${rawPrompt.slice(0, 44).trim()}${varSuffix}`
-            } else {
-              mediaName = isVideo ? `Generated Video${varSuffix}` : `Generated Image${varSuffix}`
-            }
-
-            const newItem: ProjectMediaItem = {
-              id: `media-${m.timestamp || Date.now()}-${uIdx}-${Math.random().toString(36).slice(2, 6)}`,
-              projectId: activeProject.id,
-              kind: isVideo ? 'video' : 'image',
-              url: curUrl,
-              name: mediaName,
-              tag: tags[0] || undefined,
-              prompt: rawPrompt || m.content || '',
-              modelId: m.model || model.id,
-              modelName: m.model || model.name,
-              aspectRatio: m.aspectRatio || aspectRatio,
-              resolution: m.resolution,
-              storageProvider: m.storageProvider,
-              createdAt: (m.timestamp || Date.now()) + uIdx,
-            }
-            addProjectMediaItem(newItem)
-            anyAdded = true
+          let mediaName = ''
+          const varSuffix = urlsToProcess.length > 1 ? ` (#${uIdx + 1})` : ''
+          if (tags.length > 0) {
+            mediaName = `${tags.map((t) => `@${t}`).join(' · ')}${varSuffix}`
+          } else if (rawPrompt.trim()) {
+            mediaName = `${rawPrompt.slice(0, 44).trim()}${varSuffix}`
+          } else {
+            mediaName = isVideo ? `Generated Video${varSuffix}` : `Generated Image${varSuffix}`
           }
+
+          const newItem: ProjectMediaItem = {
+            id: `media-${m.timestamp || Date.now()}-${uIdx}-${Math.random().toString(36).slice(2, 6)}`,
+            projectId: activeProject.id,
+            kind: isVideo ? 'video' : 'image',
+            url: curUrl,
+            name: mediaName,
+            tag: tags[0] || undefined,
+            prompt: rawPrompt || m.content || '',
+            modelId: m.model || 'gemini-omni-1.1-flash',
+            modelName: m.model || 'Generated Media',
+            aspectRatio: m.aspectRatio || '16:9',
+            resolution: m.resolution,
+            storageProvider: m.storageProvider,
+            createdAt: (m.timestamp || Date.now()) + uIdx,
+          }
+          addProjectMediaItem(newItem)
+          storedUrls.add(curUrl)
+          anyAdded = true
         }
       }
     }
     if (anyAdded) {
       setProjectMedia(loadProjectMediaFromStorage(activeProject.id))
     }
-  }, [messages, activeProject?.id, projectMedia, model.id, model.name, aspectRatio])
+  }, [messages, activeProject?.id])
 
 
   // Video-specific studio controls
@@ -843,7 +880,7 @@ export default function Page() {
   const [uploadDialog, setUploadDialog] = useState<{ open: boolean; presetTag?: string }>({ open: false })
   const [generatedTagTarget, setGeneratedTagTarget] = useState<{ url: string; label?: string } | null>(null)
   const [dismissedTags, setDismissedTags] = useState<Set<string>>(() => new Set())
-  const referenceLibrary = useQuery(api.references.list)
+  const referenceLibrary = useQuery(api.references.list, { projectId: activeProjectId })
 
   const promptTags = useMemo(() => extractTags(prompt), [prompt])
   const promptTagKey = promptTags.join(',')
@@ -853,25 +890,64 @@ export default function Page() {
     return () => clearTimeout(timer)
   }, [promptTagKey])
   const lookupTags = useMemo(() => (lookupTagKey ? lookupTagKey.split(',') : []), [lookupTagKey])
-  const tagLookup = useQuery(api.references.getByTags, lookupTags.length > 0 ? { tags: lookupTags } : 'skip')
+  const tagLookup = useQuery(
+    api.references.getByTags,
+    lookupTags.length > 0 ? { tags: lookupTags, projectId: activeProjectId } : 'skip'
+  )
 
   const referencesByTag = useMemo(() => {
     const map = new Map<string, ReferenceItem>()
-    for (const reference of referenceLibrary ?? []) map.set(reference.tag, reference)
-    for (const reference of tagLookup ?? []) map.set(reference.tag, reference)
+    const register = (key?: string | null, ref?: ReferenceItem) => {
+      if (!key || !ref) return
+      map.set(key, ref)
+      map.set(key.toUpperCase(), ref)
+      map.set(key.toLowerCase(), ref)
+      map.set(key.replace(/-/g, '_'), ref)
+      map.set(key.replace(/_/g, '-'), ref)
+      map.set(key.replace(/-/g, '_').toUpperCase(), ref)
+      map.set(key.replace(/_/g, '-').toUpperCase(), ref)
+      map.set(key.replace(/-/g, '_').toLowerCase(), ref)
+      map.set(key.replace(/_/g, '-').toLowerCase(), ref)
+      const compact = key.replace(/[_-]/g, '')
+      if (compact) {
+        map.set(compact, ref)
+        map.set(compact.toUpperCase(), ref)
+        map.set(compact.toLowerCase(), ref)
+      }
+      const norm = normalizeTag(key)
+      if (norm) {
+        map.set(norm, ref)
+        map.set(norm.toLowerCase(), ref)
+        map.set(norm.replace(/_/g, '-'), ref)
+        map.set(norm.replace(/_/g, '-').toLowerCase(), ref)
+      }
+    }
+
+    for (const reference of referenceLibrary ?? []) {
+      if (!reference.projectId || reference.projectId === activeProjectId) {
+        register(reference.tag, reference)
+      }
+    }
+    for (const reference of tagLookup ?? []) {
+      if (!reference.projectId || reference.projectId === activeProjectId) {
+        register(reference.tag, reference)
+      }
+    }
     for (const m of projectMedia) {
-      if (m.tag && !map.has(m.tag)) {
-        map.set(m.tag, {
+      if (m.tag && (!m.projectId || m.projectId === activeProjectId)) {
+        const item: ReferenceItem = {
           _id: m.id as any,
+          projectId: m.projectId || activeProjectId,
           tag: m.tag,
           url: m.url,
           label: m.name,
           category: 'project',
-        } as any)
+        } as any
+        register(m.tag, item)
       }
     }
     return map
-  }, [referenceLibrary, tagLookup, projectMedia])
+  }, [referenceLibrary, tagLookup, projectMedia, activeProjectId])
 
   const availableReferenceList = useMemo(() => {
     const list: ReferenceItem[] = []
@@ -891,7 +967,7 @@ export default function Page() {
     for (const tag of promptTags) {
       if (seen.has(tag)) continue
       seen.add(tag)
-      const ref = referencesByTag.get(tag)
+      const ref = getReferenceTag(referencesByTag, tag)
       if (ref) {
         list.push({ tag, ref })
       } else {
@@ -921,7 +997,10 @@ export default function Page() {
 
   function handleRemoveTag(tagToRemove: string) {
     setPrompt((prev) => {
-      const regex = new RegExp(`@${tagToRemove}\\b`, 'gi')
+    const escaped = tagToRemove.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
+    const alt = tagToRemove.includes('_') ? tagToRemove.replace(/_/g, '-') : tagToRemove.replace(/-/g, '_')
+    const escapedAlt = alt.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
+    const regex = new RegExp(`@(?:${escaped}|${escapedAlt})(?=[^A-Za-z0-9_-]|$)`, 'gi')
       return prev
         .replace(regex, '')
         .replace(/[ \t]{2,}/g, ' ')
@@ -940,14 +1019,22 @@ export default function Page() {
   // Collect all known project tags for quick renaming and chips
   const allProjectTags = useMemo(() => {
     const set = new Set<string>()
-    for (const r of referenceLibrary ?? []) set.add(r.tag)
-    for (const m of projectMedia) {
-      if (m.tag) set.add(m.tag)
+    for (const r of referenceLibrary ?? []) {
+      if (r.tag && (!r.projectId || r.projectId === activeProjectId)) {
+        set.add(r.tag)
+      }
     }
-    const knownTags = ['XERATH_V1', 'OFFICER_V1', 'DOMINION_SOLDIER_V1', 'KAEL_V1', 'DEFENSE_CHIEF_V1', 'ENV_EARTH_ORBIT_V1', 'ENV_MOTHERSHIP_EXT_V1', 'S1_A', 'S2_A']
-    for (const t of knownTags) set.add(t)
+    for (const m of projectMedia) {
+      if (m.tag && (!m.projectId || m.projectId === activeProjectId)) {
+        set.add(m.tag)
+      }
+    }
+    if (activeProjectId === 'proj-earth-reborn') {
+      const knownTags = ['XERATH_V1', 'OFFICER_V1', 'DOMINION_SOLDIER_V1', 'KAEL_V1', 'DEFENSE_CHIEF_V1', 'ENV_EARTH_ORBIT_V1', 'ENV_MOTHERSHIP_EXT_V1', 'S1_A', 'S2_A']
+      for (const t of knownTags) set.add(t)
+    }
     return Array.from(set)
-  }, [referenceLibrary, projectMedia])
+  }, [referenceLibrary, projectMedia, activeProjectId])
 
   function handleRenameMedia(mediaId: string, newName: string, newTag?: string, newFolder?: string) {
     if (!activeProject?.id) return
@@ -987,12 +1074,16 @@ export default function Page() {
 
   function handleImportMedia(newItem: ProjectMediaItem) {
     if (!activeProject?.id) return
-    const updated = addProjectMediaItem(newItem)
+    const itemWithProject: ProjectMediaItem = {
+      ...newItem,
+      projectId: activeProject.id,
+    }
+    const updated = addProjectMediaItem(itemWithProject)
     setProjectMedia(updated)
     setCopyNotice(
-      newItem.folder
-        ? `Imported "${newItem.name || (newItem.tag ? `@${newItem.tag}` : 'media')}" into folder "${newItem.folder}"`
-        : `Imported "${newItem.name || (newItem.tag ? `@${newItem.tag}` : 'media')}" to gallery`
+      itemWithProject.folder
+        ? `Imported "${itemWithProject.name || (itemWithProject.tag ? `@${itemWithProject.tag}` : 'media')}" into folder "${itemWithProject.folder}"`
+        : `Imported "${itemWithProject.name || (itemWithProject.tag ? `@${itemWithProject.tag}` : 'media')}" to gallery`
     )
   }
 
@@ -1056,11 +1147,11 @@ export default function Page() {
           })
         }
 
-        // Generated items on Bunny
+        // Generated items on Bunny (belong specifically to default studio showcase)
         for (const g of listData.generated || []) {
           incoming.push({
             id: g.id,
-            projectId: activeProject.id,
+            projectId: 'proj-default-studio',
             kind: g.kind,
             url: g.url,
             name: g.name,
@@ -1075,11 +1166,11 @@ export default function Page() {
           })
         }
 
-        // User uploads on Bunny
+        // User uploads on Bunny (belong specifically to default studio showcase)
         for (const u of listData.uploads || []) {
           incoming.push({
             id: u.id,
-            projectId: activeProject.id,
+            projectId: 'proj-default-studio',
             kind: u.kind,
             url: u.url,
             name: u.name,
@@ -1096,7 +1187,7 @@ export default function Page() {
           addProjectMediaItem(item)
         }
 
-        setProjectMedia(loadProjectMediaFromStorage(activeProject.id))
+        setProjectMedia(loadProjectMediaFromStorage(activeProjectId))
         setCopyNotice(
           `Connected Bunny Storage: ${listData.totalFiles} items synced (${listData.counts?.references ?? 0} references)!`
         )
@@ -1119,13 +1210,13 @@ export default function Page() {
 
   const tagLookupPending =
     promptTags.length > 0 && (referenceLibrary === undefined || lookupTagKey !== promptTagKey || tagLookup === undefined)
-  const missingPromptTags = tagLookupPending ? [] : promptTags.filter((tag) => !referencesByTag.has(tag))
+  const missingPromptTags = tagLookupPending ? [] : promptTags.filter((tag) => !hasReferenceTag(referencesByTag, tag))
   const attachedVideos = attachments.filter((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
   const attachedImages = attachments.filter((a) => !attachedVideos.includes(a))
   const primaryMediaKind: PrimaryMediaKind = attachedVideos.length > 0 ? 'video' : attachedImages.length > 0 ? 'image' : null
   const directImageSlots = primaryMediaKind === 'image' ? Math.max(0, attachedImages.length - 1) : attachedImages.length
   const promptReferenceLimit = Math.max(0, referenceLimit(mode, primaryMediaKind) - directImageSlots)
-  const eligiblePromptTags = promptTags.filter((tag) => referencesByTag.has(tag) && !dismissedTags.has(tag))
+  const eligiblePromptTags = promptTags.filter((tag) => hasReferenceTag(referencesByTag, tag) && !dismissedTags.has(tag))
   const overLimitTags = new Set(eligiblePromptTags.slice(promptReferenceLimit))
   const referenceLimitNote =
     overLimitTags.size > 0
@@ -1383,7 +1474,7 @@ export default function Page() {
     if (tags.length === 0) return
     setDismissedTags(new Set())
     try {
-      const found = await convex.query(api.references.getByTags, { tags })
+      const found = await convex.query(api.references.getByTags, { tags, projectId: activeProjectId })
       const foundTags = new Set(found.map((reference) => reference.tag))
       const missing = tags.filter((tag) => !foundTags.has(tag))
       setCopyNotice(
@@ -2031,10 +2122,11 @@ export default function Page() {
 
     const primaryEffectiveAttachment = effectiveAttachments[0] ?? null
 
-    // In video mode, reference images should NOT be injected into the video model on tagging
-    const isVideoModeActive = mode === 'video' || model.mode === 'video' || model.id.includes('omni')
+    // Vertex AI rule: extend/edit tasks only modify the source video without auxiliary reference images.
+    // All other generation modes (image, chat, and Omni video reference_to_video) send tagged reference assets.
+    const isExtendOrEdit = videoTask === 'extend' || videoTask === 'edit'
     const requestedReferenceTags =
-      isVideoModeActive
+      isExtendOrEdit
         ? []
         : overridePrompt === undefined
           ? promptTags.filter((tag) => !dismissedTags.has(tag))
@@ -2058,7 +2150,7 @@ export default function Page() {
 
     // Collect client-known reference items (from Project Assets / projectMedia or Convex) for all requested tags
     const clientReferences = requestedReferenceTags
-      .map((tag) => referencesByTag.get(tag))
+      .map((tag) => getReferenceTag(referencesByTag, tag))
       .filter((r): r is ReferenceItem => Boolean(r && (r.url || (r as any).dataUrl)))
       .map((r) => ({
         tag: r.tag,
@@ -2182,6 +2274,7 @@ export default function Page() {
                 attachment: primaryEffectiveAttachment,
                 referenceTags: requestedReferenceTags,
                 references: clientReferences,
+                projectId: activeProjectId,
                 systemPrompt: activeSystemPrompt || undefined,
               }),
             })
@@ -2232,6 +2325,7 @@ export default function Page() {
                   attachment: primaryEffectiveAttachment,
                   referenceTags: requestedReferenceTags,
                   references: clientReferences,
+                  projectId: activeProjectId,
                   systemPrompt: activeSystemPrompt || undefined,
                 }),
               })
@@ -2399,6 +2493,7 @@ export default function Page() {
           attachment: primaryEffectiveAttachment,
           referenceTags: requestedReferenceTags,
           references: clientReferences,
+          projectId: activeProjectId,
           systemPrompt: activeSystemPrompt || undefined,
         }),
       })
@@ -2888,13 +2983,23 @@ export default function Page() {
         isSyncingBunny={isSyncingBunny}
       />
 
-      <div className="flex flex-1 min-h-0 w-full overflow-hidden">
+      <div className="flex flex-1 min-h-0 w-full overflow-hidden relative">
+        {/* Mobile Backdrop for Left Sidebar */}
+        {isSidebarOpen && (
+          <div
+            onClick={() => setIsSidebarOpen(false)}
+            className="md:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-xs transition-opacity"
+            aria-hidden="true"
+          />
+        )}
+
         {/* 2. LEFT SIDEBAR: STUDIO SESSIONS & REFERENCES */}
         <aside
           className={cn(
-            'relative z-30 flex shrink-0 flex-col border-r transition-all duration-200 select-none overflow-hidden',
+            'flex shrink-0 flex-col border-r transition-all duration-200 select-none overflow-hidden',
             theme === 'dark' ? 'border-white/5 bg-[#09090b]' : 'border-black/5 bg-[#F9F9FB]',
-            isSidebarOpen ? 'w-64 sm:w-72' : 'w-0 -translate-x-full border-r-0 opacity-0 pointer-events-none'
+            'md:relative fixed inset-y-0 left-0 z-50 h-full shadow-2xl md:shadow-none',
+            isSidebarOpen ? 'w-72 sm:w-80' : 'w-0 -translate-x-full border-r-0 opacity-0 pointer-events-none'
           )}
         >
           {/* Header */}
@@ -3174,55 +3279,54 @@ export default function Page() {
             )}
           </div>
 
-          {/* Theme Switcher in Sidebar Footer */}
+          {/* Theme / Appearance Dialog Trigger in Sidebar Footer */}
           <div
             className={cn(
-              'mt-auto p-2.5 border-t font-mono text-xs flex items-center justify-between gap-2 shrink-0',
+              'mt-auto p-2.5 border-t text-xs shrink-0',
               theme === 'dark' ? 'border-white/5 bg-[#09090b]' : 'border-black/5 bg-[#F9F9FB]'
             )}
           >
-            <span className={cn('text-[10px] font-bold uppercase tracking-wider', theme === 'dark' ? 'text-stone-400' : 'text-stone-600')}>
-              Theme:
-            </span>
-            <div
+            <button
+              type="button"
+              onClick={() => setIsThemeModalOpen(true)}
               className={cn(
-                'flex items-center rounded-lg p-0.5 border',
-                theme === 'dark' ? 'border-white/10 bg-[#16161C]' : 'border-black/10 bg-white'
+                'w-full flex items-center justify-between px-3 py-2 rounded-lg border transition-all cursor-pointer group shadow-2xs',
+                theme === 'dark'
+                  ? 'border-white/10 bg-[#141418] hover:bg-[#1c1c22] text-stone-300 hover:text-white'
+                  : 'border-black/10 bg-white hover:bg-stone-50 text-stone-700 hover:text-stone-900'
               )}
+              title="Open Theme & Appearance Settings"
             >
-              <button
-                type="button"
-                onClick={() => {
-                  if (theme === 'dark') toggleTheme()
-                }}
-                className={cn(
-                  'flex items-center gap-1.5 px-2.5 py-1 rounded text-[10px] font-bold transition-all cursor-pointer',
-                  theme === 'light'
-                    ? 'bg-amber-500 text-black shadow-xs font-bold'
-                    : 'text-stone-400 hover:text-white'
-                )}
-                title="Switch to Light Mode"
-              >
-                <Sun className="size-3" />
-                <span>LIGHT</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (theme === 'light') toggleTheme()
-                }}
-                className={cn(
-                  'flex items-center gap-1.5 px-2.5 py-1 rounded text-[10px] font-bold transition-all cursor-pointer',
-                  theme === 'dark'
-                    ? 'bg-amber-500 text-black shadow-xs font-bold'
-                    : 'text-stone-600 hover:text-black'
-                )}
-                title="Switch to Dark Mode"
-              >
-                <Moon className="size-3" />
-                <span>DARK</span>
-              </button>
-            </div>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={cn(
+                    'size-6 rounded-md flex items-center justify-center transition-colors shrink-0',
+                    theme === 'dark' ? 'bg-amber-500/10 text-amber-400' : 'bg-amber-500/15 text-amber-600'
+                  )}
+                >
+                  {theme === 'dark' ? <Moon className="size-3.5" /> : <Sun className="size-3.5" />}
+                </div>
+                <div className="flex flex-col text-left min-w-0">
+                  <span className="text-[12px] font-semibold leading-tight font-sans truncate">Appearance</span>
+                  <span className="text-[10px] text-stone-400 font-mono capitalize truncate">
+                    {theme === 'dark' ? 'Dark Studio' : 'Light Studio'}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span
+                  className={cn(
+                    'px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider',
+                    theme === 'dark'
+                      ? 'bg-white/10 text-stone-300 border border-white/10'
+                      : 'bg-black/5 text-stone-700 border border-black/10'
+                  )}
+                >
+                  {theme}
+                </span>
+                <Sliders className="size-3 text-stone-400 group-hover:text-amber-500 transition-colors" />
+              </div>
+            </button>
           </div>
         </aside>
 
@@ -3330,16 +3434,16 @@ export default function Page() {
               {/* Streamlined Studio Controls Bar */}
               <div
                 className={cn(
-                  'flex h-12 shrink-0 items-center justify-between border-b px-3 sm:px-6 transition-colors duration-150 gap-2 overflow-x-auto no-scrollbar',
+                  'w-full max-w-full flex h-12 shrink-0 items-center justify-between border-b px-3 sm:px-4 md:px-6 transition-colors duration-150 gap-2 min-w-0',
                   theme === 'dark' ? 'border-white/10 bg-[#121216]' : 'border-black/10 bg-[#F9F8F6]'
                 )}
               >
                 {/* Left: Mode Switcher + Model Pills */}
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 overflow-x-auto no-scrollbar py-1">
                   {/* Mode Toggle (Image / Video) */}
                   <div
                     className={cn(
-                      'flex items-center rounded-lg border p-0.5 gap-0.5 shadow-2xs',
+                      'flex items-center rounded-lg border p-0.5 gap-0.5 shadow-2xs shrink-0',
                       theme === 'dark' ? 'border-white/10 bg-[#18181F]' : 'border-black/10 bg-white'
                     )}
                   >
@@ -3390,10 +3494,10 @@ export default function Page() {
                     </button>
                   </div>
 
-                  <div className={cn('h-4 w-px', theme === 'dark' ? 'bg-white/10' : 'bg-black/10')} />
+                  <div className={cn('h-4 w-px shrink-0', theme === 'dark' ? 'bg-white/10' : 'bg-black/10')} />
 
                   {/* Model Selection Pills */}
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 shrink-0">
                     {models
                       .filter((m) => m.mode === mode)
                       .map((m) => {
@@ -3404,7 +3508,7 @@ export default function Page() {
                             type="button"
                             onClick={() => handleSelectModel(m)}
                             className={cn(
-                              'px-2.5 py-1 text-xs rounded-md transition-all font-medium whitespace-nowrap border',
+                              'px-2.5 py-1 text-xs rounded-md transition-all font-medium whitespace-nowrap border shrink-0',
                               isSelected
                                 ? theme === 'dark'
                                   ? 'border-amber-500/50 bg-amber-500/10 text-amber-400 font-semibold'
@@ -3423,11 +3527,11 @@ export default function Page() {
                 </div>
 
                 {/* Right: Quick Aspect Ratio, Output Count, Resolution, New & Settings */}
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
                   {/* Quick Aspect Ratio Selector */}
                   <div
                     className={cn(
-                      'hidden sm:flex items-center rounded-lg border p-0.5 gap-0.5 text-xs',
+                      'hidden xl:flex items-center rounded-lg border p-0.5 gap-0.5 text-xs',
                       theme === 'dark' ? 'border-white/10 bg-[#18181F]' : 'border-black/10 bg-white'
                     )}
                   >
@@ -3455,7 +3559,7 @@ export default function Page() {
                   {/* Output Count Quick Selector (1x, 2x, 3x, 4x variations as in docs) */}
                   <div
                     className={cn(
-                      'flex items-center rounded-lg border p-0.5 gap-0.5 text-xs transition-colors',
+                      'hidden lg:flex items-center rounded-lg border p-0.5 gap-0.5 text-xs transition-colors',
                       mode === 'video'
                         ? theme === 'dark'
                           ? 'border-amber-500/30 bg-[#1A1815]'
@@ -3470,7 +3574,7 @@ export default function Page() {
                         : 'Number of generated outputs (1 to 4 variations matching Google Cloud & Omni docs)'
                     }
                   >
-                    <span className="hidden md:inline px-1.5 text-[10px] font-mono opacity-60 uppercase font-bold text-amber-500">
+                    <span className="hidden xl:inline px-1.5 text-[10px] font-mono opacity-60 uppercase font-bold text-amber-500">
                       {mode === 'video' ? '⚡ Takes:' : 'Outputs:'}
                     </span>
                     {([1, 2, 3, 4] as OutputCount[]).map((count) => (
@@ -3496,7 +3600,7 @@ export default function Page() {
                       </button>
                     ))}
                     {mode === 'video' && outputCount > 1 && (
-                      <span className="hidden lg:inline text-[9px] font-mono px-1 py-0.2 text-amber-500/80 font-semibold uppercase">
+                      <span className="hidden 2xl:inline text-[9px] font-mono px-1 py-0.2 text-amber-500/80 font-semibold uppercase">
                         Parallel
                       </span>
                     )}
@@ -3505,7 +3609,7 @@ export default function Page() {
                   {/* Resolution Pill */}
                   <div
                     className={cn(
-                      'flex items-center rounded-lg border px-2 py-1 text-xs font-mono font-medium',
+                      'hidden sm:flex items-center rounded-lg border px-2 py-1 text-xs font-mono font-medium',
                       theme === 'dark' ? 'border-white/10 bg-[#18181F] text-stone-300' : 'border-black/10 bg-white text-stone-700'
                     )}
                   >
@@ -3520,15 +3624,16 @@ export default function Page() {
                     type="button"
                     onClick={handleStartNewChat}
                     className={cn(
-                      'flex items-center gap-1.5 px-3 py-1 text-xs rounded-lg border font-semibold transition-all shadow-xs cursor-pointer',
+                      'flex items-center gap-1.5 px-2.5 sm:px-3 py-1 text-xs rounded-lg border font-semibold transition-all shadow-xs cursor-pointer shrink-0',
                       theme === 'dark'
                         ? 'border-amber-500/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20'
                         : 'border-amber-500/40 bg-amber-50 text-amber-700 hover:bg-amber-100'
                     )}
                     title="Start a new chat session"
                   >
-                    <MessageSquarePlus className="size-3.5" />
-                    <span>+ New Chat</span>
+                    <MessageSquarePlus className="size-3.5 shrink-0" />
+                    <span className="hidden md:inline">+ New Chat</span>
+                    <span className="md:hidden">New</span>
                   </button>
 
                   {/* Save Chat Button */}
@@ -3536,15 +3641,16 @@ export default function Page() {
                     type="button"
                     onClick={() => handleExplicitSaveChat()}
                     className={cn(
-                      'flex items-center gap-1.5 px-3 py-1 text-xs rounded-lg border font-semibold transition-all shadow-xs cursor-pointer',
+                      'flex items-center gap-1.5 px-2.5 sm:px-3 py-1 text-xs rounded-lg border font-semibold transition-all shadow-xs cursor-pointer shrink-0',
                       theme === 'dark'
                         ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
                         : 'border-emerald-500/40 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                     )}
                     title="Save current chat session to sidebar"
                   >
-                    <BookmarkPlus className="size-3.5" />
-                    <span>Save Chat</span>
+                    <BookmarkPlus className="size-3.5 shrink-0" />
+                    <span className="hidden md:inline">Save Chat</span>
+                    <span className="md:hidden">Save</span>
                   </button>
 
                   {/* Settings Toggle */}
@@ -3552,7 +3658,7 @@ export default function Page() {
                     type="button"
                     onClick={() => setIsParamsOpen((v) => !v)}
                     className={cn(
-                      'flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border font-medium transition-all',
+                      'flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border font-medium transition-all cursor-pointer shrink-0',
                       isParamsOpen
                         ? 'border-amber-500/50 bg-amber-500/10 text-amber-500 font-semibold'
                         : theme === 'dark'
@@ -3561,8 +3667,8 @@ export default function Page() {
                     )}
                     title="Studio Settings & Parameters"
                   >
-                    <Sliders className="size-3.5" />
-                    <span className="hidden sm:inline">Settings</span>
+                    <Sliders className="size-3.5 shrink-0" />
+                    <span className="hidden md:inline">Settings</span>
                   </button>
                 </div>
               </div>
@@ -3570,8 +3676,8 @@ export default function Page() {
           {/* Scrollable WorkFeed */}
           <div
             className={cn(
-              'flex-1 min-h-0 overflow-y-auto px-4 sm:px-8 py-6 scroll-smooth editorial-grid',
-              attachments.length > 0 || activeTagRefs.length > 0 ? 'pb-60 sm:pb-64' : 'pb-44 sm:pb-48'
+              'flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 md:px-8 py-6 scroll-smooth editorial-grid',
+              attachments.length > 0 || activeTagRefs.length > 0 ? 'pb-72 sm:pb-80' : 'pb-52 sm:pb-60'
             )}
           >
             <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
@@ -3611,7 +3717,7 @@ export default function Page() {
                     /* USER DIRECTIVE CARD */
                     <div
                       className={cn(
-                        'group ml-auto max-w-2xl border p-4 sm:p-5 rounded-2xl shadow-sm transition-all',
+                        'group ml-auto w-full max-w-full sm:max-w-2xl border p-4 sm:p-5 rounded-2xl shadow-sm transition-all',
                         theme === 'dark'
                           ? 'border-white/15 bg-[#18181D] text-[#F4F0E9]'
                           : 'border-black/15 bg-white text-[#0A0A0A]'
@@ -3989,13 +4095,13 @@ export default function Page() {
                       {/* Header */}
                       <div
                         className={cn(
-                          'flex items-center justify-between text-xs border-b pb-2 mb-3',
+                          'flex flex-wrap items-center justify-between gap-2.5 text-xs border-b pb-2.5 mb-3',
                           theme === 'dark' ? 'border-white/10' : 'border-black/10'
                         )}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className={cn('font-semibold flex items-center gap-1.5', theme === 'dark' ? 'text-[#F4F0E9]' : 'text-[#0A0A0A]')}>
-                            <Sparkles className="size-3.5 text-amber-500" />
+                            <Sparkles className="size-3.5 text-amber-500 shrink-0" />
                             <span>{message.mediaKind === 'Video' ? 'Gemini Omni Video' : 'Generated Image'}</span>
                           </span>
                           <span
@@ -4024,7 +4130,7 @@ export default function Page() {
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2.5 flex-wrap">
                           <span className={cn('text-[11px] font-mono opacity-50', theme === 'dark' ? 'text-stone-400' : 'text-stone-600')}>
                             {new Date(message.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
@@ -4841,8 +4947,8 @@ export default function Page() {
           </div>
 
           {/* 4. FIXED FLOATING COMPOSER */}
-          <div className="absolute bottom-4 inset-x-0 z-20 px-3 sm:px-6 pointer-events-none">
-            <div className="mx-auto w-full max-w-3xl pointer-events-auto">
+          <div className="absolute bottom-3 sm:bottom-4 inset-x-0 z-20 px-3 sm:px-6 md:px-8 pointer-events-none">
+            <div className="mx-auto w-full max-w-4xl pointer-events-auto">
               {/* UNIFIED CHATGPT-STYLE FLOATING INPUT BOX */}
               <div
                 onDragOver={(e) => {
@@ -5114,7 +5220,7 @@ export default function Page() {
                       }
                       const cursor = e.target.selectionStart ?? val.length
                       const textBeforeCursor = val.slice(0, cursor)
-                      const match = textBeforeCursor.match(/@([A-Za-z0-9_]*)$/)
+                      const match = textBeforeCursor.match(/@([A-Za-z0-9_-]*)$/)
                       if (match) {
                         setAutocompleteQuery(match[1])
                       } else {
@@ -5161,7 +5267,7 @@ export default function Page() {
                       TAGGED REFS ({promptTags.length}):
                     </span>
                     {promptTags.map((tag) => {
-                      const ref = referencesByTag.get(tag) || referencesByTag.get(tag.toUpperCase())
+                      const ref = getReferenceTag(referencesByTag, tag)
                       const mediaUrl = ref?.url || (ref as any)?.dataUrl
                       return (
                         <span
@@ -5357,12 +5463,20 @@ export default function Page() {
 
         {/* 5. RIGHT COLUMN: EDITORIAL PARAMETER INSPECTOR */}
         {isParamsOpen && activeView === 'studio' && (
-          <aside
-            className={cn(
-              'relative z-30 flex shrink-0 w-80 lg:w-88 flex-col border-l overflow-y-auto transition-colors duration-200',
-              theme === 'dark' ? 'border-white/10 bg-[#101012]' : 'border-black/10 bg-[#EAE5DC]'
-            )}
-          >
+          <>
+            {/* Mobile/Tablet Backdrop */}
+            <div
+              onClick={() => setIsParamsOpen(false)}
+              className="lg:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-xs transition-opacity"
+              aria-hidden="true"
+            />
+            <aside
+              className={cn(
+                'flex shrink-0 flex-col border-l overflow-y-auto transition-colors duration-200',
+                'lg:relative fixed inset-y-0 right-0 z-50 h-full w-full max-w-sm sm:w-88 shadow-2xl lg:shadow-none',
+                theme === 'dark' ? 'border-white/10 bg-[#101012]' : 'border-black/10 bg-[#EAE5DC]'
+              )}
+            >
             {/* Inspector Header */}
             <div
               className={cn(
@@ -6098,7 +6212,8 @@ export default function Page() {
               </p>
             </div>
           </aside>
-        )}
+        </>
+      )}
       </div>
 
       {/* FULLSCREEN EDITORIAL LIGHTBOX */}
@@ -6183,6 +6298,7 @@ export default function Page() {
       <ReferenceUploadDialog
         theme={theme}
         open={uploadDialog.open}
+        projectId={activeProjectId}
         presetTag={uploadDialog.presetTag}
         existingTags={libraryTagSet}
         onClose={() => setUploadDialog({ open: false })}
@@ -6195,6 +6311,7 @@ export default function Page() {
       <GeneratedImageTagDialog
         theme={theme}
         open={generatedTagTarget !== null}
+        projectId={activeProjectId}
         imageUrl={generatedTagTarget?.url}
         initialLabel={generatedTagTarget?.label}
         existingTags={libraryTagSet}
@@ -6231,6 +6348,14 @@ export default function Page() {
         onSaveCustomRule={handleSaveCustomRule}
         onDeleteCustomRule={handleDeleteCustomRule}
         onUpdateActivePromptText={handleCustomSystemPromptChange}
+      />
+
+      {/* Theme & Appearance Dialog Modal */}
+      <ThemeDialog
+        isOpen={isThemeModalOpen}
+        onClose={() => setIsThemeModalOpen(false)}
+        currentTheme={theme}
+        onSelectTheme={setThemeMode}
       />
 
       {/* Floating Hover Reference Image Preview for @TAGs */}

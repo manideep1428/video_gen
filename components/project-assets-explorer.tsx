@@ -24,6 +24,7 @@ import {
   MoveRight,
   ArrowRight,
   Upload,
+  Loader2,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { ProjectMediaItem } from './project-types'
@@ -88,8 +89,10 @@ export function ProjectAssetsExplorer({
   // Move menu popover
   const [moveMenuId, setMoveMenuId] = useState<string | null>(null)
 
-  // Drag-and-drop
+  // Drag-and-drop & Upload state
   const [isDragging, setIsDragging] = useState(false)
+  const [isUploading, setIsUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   // Group items by folder
@@ -98,6 +101,7 @@ export function ProjectAssetsExplorer({
     for (const f of folders) counts[f] = 0
     let unassigned = 0
     for (const item of items) {
+      if (item.projectId && projectId && item.projectId !== projectId) continue
       if (item.folder && counts[item.folder] !== undefined) {
         counts[item.folder]++
       } else if (item.folder) {
@@ -107,11 +111,16 @@ export function ProjectAssetsExplorer({
       }
     }
     return { counts, unassigned }
-  }, [folders, items])
+  }, [folders, items, projectId])
 
   // Filter items based on selected folder, search query, and media kind filter
   const displayedItems = useMemo(() => {
     return items.filter((item) => {
+      // 0. Strict Project Isolation Guard
+      if (item.projectId && projectId && item.projectId !== projectId) {
+        return false
+      }
+
       // 1. Folder filter
       if (selectedFolder !== 'all') {
         if (selectedFolder === 'unassigned') {
@@ -140,18 +149,19 @@ export function ProjectAssetsExplorer({
 
       return true
     })
-  }, [items, selectedFolder, mediaKindFilter, filterQuery])
+  }, [items, selectedFolder, mediaKindFilter, filterQuery, projectId])
 
   // References list (when selectedFolder is 'references' or 'all')
   const displayedReferences = useMemo(() => {
     if (selectedFolder !== 'all' && selectedFolder !== 'references') return []
     if (mediaKindFilter === 'videos') return []
     return referenceLibrary.filter((ref) => {
+      if (ref.projectId && projectId && ref.projectId !== projectId) return false
       if (!filterQuery.trim()) return true
       const q = filterQuery.toLowerCase()
       return ref.tag.toLowerCase().includes(q) || (ref.label && ref.label.toLowerCase().includes(q))
     })
-  }, [referenceLibrary, selectedFolder, mediaKindFilter, filterQuery])
+  }, [referenceLibrary, selectedFolder, mediaKindFilter, filterQuery, projectId])
 
   function handleCreateFolderSubmit() {
     const clean = newFolderName.trim()
@@ -163,41 +173,98 @@ export function ProjectAssetsExplorer({
     onNotice(`Created folder "${clean}"`)
   }
 
-  function handleFilesSelected(files: FileList | null) {
-    if (!files || files.length === 0) return
-    const targetFolder = selectedFolder !== 'all' && selectedFolder !== 'references' && selectedFolder !== 'unassigned' ? selectedFolder : folders[0] || 'Characters'
-    let addedCount = 0
+  async function handleFilesSelected(files: FileList | null) {
+    if (!files || files.length === 0 || isUploading) return
+    const allFiles = Array.from(files)
+    const validFiles = allFiles.filter(
+      (f) => f.type.startsWith('image/') || f.type.startsWith('video/')
+    )
 
-    Array.from(files).forEach((file) => {
-      const isVid = file.type.startsWith('video/')
-      const isImg = file.type.startsWith('image/')
-      if (!isVid && !isImg) return
+    if (validFiles.length === 0) {
+      onNotice('Please select image or video files to import.')
+      return
+    }
 
-      const reader = new FileReader()
-      reader.onload = (e) => {
-        const dataUrl = e.target?.result as string
-        if (!dataUrl) return
+    const targetFolder =
+      selectedFolder !== 'all' && selectedFolder !== 'references' && selectedFolder !== 'unassigned'
+        ? selectedFolder
+        : folders[0] || 'Characters'
+
+    setIsUploading(true)
+    let importedCount = 0
+
+    try {
+      for (let i = 0; i < validFiles.length; i++) {
+        const file = validFiles[i]
+        setUploadProgress({ current: i + 1, total: validFiles.length })
+        const isVid = file.type.startsWith('video/')
+        let mediaUrl = ''
+
+        // 1. Upload to persistent server/Bunny storage via /api/upload
+        try {
+          const formData = new FormData()
+          formData.append('file', file)
+          formData.append('mode', isVid ? 'video' : 'image')
+          formData.append('chatId', projectId || 'default')
+
+          const res = await fetch('/api/upload', {
+            method: 'POST',
+            body: formData,
+          })
+          const data = await res.json()
+          if (res.ok && data.url) {
+            mediaUrl = data.url
+          }
+        } catch (uploadErr) {
+          console.warn(`Upload endpoint error for ${file.name}, attempting fallback:`, uploadErr)
+        }
+
+        // 2. Fallback to Data URL only if offline or network error
+        if (!mediaUrl) {
+          try {
+            mediaUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onload = () => resolve(reader.result as string)
+              reader.onerror = reject
+              reader.readAsDataURL(file)
+            })
+          } catch (readErr) {
+            console.error(`Local reader error for ${file.name}:`, readErr)
+          }
+        }
+
+        if (!mediaUrl) continue
 
         const cleanName = file.name.replace(/\.[^/.]+$/, '')
         const newItem: ProjectMediaItem = {
-          id: `media-upload-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          id: `media-upload-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
           projectId,
           kind: isVid ? 'video' : 'image',
-          url: dataUrl,
+          url: mediaUrl,
           name: cleanName,
           prompt: `Imported file ${cleanName}`,
           modelId: 'upload',
           modelName: 'User Upload',
           folder: targetFolder,
-          createdAt: Date.now(),
+          createdAt: Date.now() + i,
         }
-        onImportMedia(newItem)
-        addedCount++
-      }
-      reader.readAsDataURL(file)
-    })
 
-    onNotice(`Imported files into folder "${targetFolder}"`)
+        onImportMedia(newItem)
+        importedCount++
+      }
+
+      onNotice(
+        importedCount === 1
+          ? `Imported "${validFiles[0].name.replace(/\.[^/.]+$/, '')}" into folder "${targetFolder}"`
+          : `Imported ${importedCount} files into folder "${targetFolder}"`
+      )
+    } finally {
+      setIsUploading(false)
+      setUploadProgress(null)
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ''
+      }
+    }
   }
 
   return (
@@ -248,7 +315,7 @@ export function ProjectAssetsExplorer({
       {/* ======================================================== */}
       <aside
         className={cn(
-          'w-64 sm:w-72 shrink-0 border-r flex flex-col overflow-hidden select-none',
+          'w-48 sm:w-64 md:w-72 shrink-0 border-r flex flex-col overflow-hidden select-none',
           isDark ? 'border-white/10 bg-[#121216]' : 'border-black/10 bg-[#EDE8E0]'
         )}
       >
@@ -583,18 +650,44 @@ export function ProjectAssetsExplorer({
             {/* Import / Upload Button */}
             <button
               type="button"
+              disabled={isUploading}
               onClick={() => fileInputRef.current?.click()}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 font-semibold text-xs transition-colors cursor-pointer shadow-xs"
+              className={cn(
+                'flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 font-semibold text-xs transition-colors cursor-pointer shadow-xs',
+                isUploading && 'opacity-60 cursor-not-allowed'
+              )}
               title="Import media into this folder"
             >
-              <Upload className="size-3.5" />
-              <span className="hidden sm:inline">Import</span>
+              {isUploading ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" />
+                  <span className="hidden sm:inline">
+                    {uploadProgress ? `Importing ${uploadProgress.current}/${uploadProgress.total}...` : 'Importing...'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Upload className="size-3.5" />
+                  <span className="hidden sm:inline">Import</span>
+                </>
+              )}
             </button>
           </div>
         </div>
 
         {/* Main Content Area: Grid or List */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          {/* Uploading progress notification banner */}
+          {isUploading && (
+            <div className="mb-4 flex items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-400 animate-in fade-in">
+              <div className="flex items-center gap-2 font-mono font-medium">
+                <Loader2 className="size-4 animate-spin text-amber-500" />
+                <span>
+                  Uploading and indexing asset {uploadProgress?.current ?? 1} of {uploadProgress?.total ?? 1} into project storage...
+                </span>
+              </div>
+            </div>
+          )}
           {displayedItems.length === 0 && displayedReferences.length === 0 ? (
             /* Empty State */
             <div className="flex flex-col items-center justify-center py-20 text-center animate-in fade-in duration-200">
@@ -612,11 +705,12 @@ export function ProjectAssetsExplorer({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={isUploading}
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 text-black font-bold text-xs hover:bg-amber-400 transition-colors shadow-sm cursor-pointer"
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 text-black font-bold text-xs hover:bg-amber-400 transition-colors shadow-sm cursor-pointer disabled:opacity-60"
                 >
-                  <Upload className="size-3.5" />
-                  <span>Import Media</span>
+                  {isUploading ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+                  <span>{isUploading ? 'Importing Media...' : 'Import Media'}</span>
                 </button>
                 <button
                   type="button"
