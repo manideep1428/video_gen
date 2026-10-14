@@ -101,7 +101,7 @@ export function ProjectAssetsExplorer({
     for (const f of folders) counts[f] = 0
     let unassigned = 0
     for (const item of items) {
-      if (item.projectId && projectId && item.projectId !== projectId) continue
+      if (projectId && item.projectId && item.projectId !== projectId) continue
       if (item.folder && counts[item.folder] !== undefined) {
         counts[item.folder]++
       } else if (item.folder) {
@@ -117,7 +117,7 @@ export function ProjectAssetsExplorer({
   const displayedItems = useMemo(() => {
     return items.filter((item) => {
       // 0. Strict Project Isolation Guard
-      if (item.projectId && projectId && item.projectId !== projectId) {
+      if (projectId && item.projectId && item.projectId !== projectId) {
         return false
       }
 
@@ -156,7 +156,7 @@ export function ProjectAssetsExplorer({
     if (selectedFolder !== 'all' && selectedFolder !== 'references') return []
     if (mediaKindFilter === 'videos') return []
     return referenceLibrary.filter((ref) => {
-      if (ref.projectId && projectId && ref.projectId !== projectId) return false
+      if (projectId && ref.projectId && ref.projectId !== projectId) return false
       if (!filterQuery.trim()) return true
       const q = filterQuery.toLowerCase()
       return ref.tag.toLowerCase().includes(q) || (ref.label && ref.label.toLowerCase().includes(q))

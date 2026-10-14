@@ -313,7 +313,11 @@ export function ProjectMediaGallery({
   }
 
   const mediaItems = useMemo(() => {
-    return items.filter((item) => item.kind === kind && (!item.projectId || !projectId || item.projectId === projectId))
+    return items.filter((item) => {
+      if (item.kind !== kind) return false
+      if (projectId && item.projectId && item.projectId !== projectId) return false
+      return true
+    })
   }, [items, kind, projectId])
 
   const folderCounts = useMemo(() => {

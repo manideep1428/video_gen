@@ -158,4 +158,61 @@ describe('project-types media storage & asset persistence', () => {
     found = reloaded.find((m) => m.id === 'media-update-test')
     expect(found).toBeUndefined()
   })
+
+  test('strict project isolation: assets in Project A never leak into Project B', () => {
+    const projA = 'proj-alpha'
+    const projB = 'proj-beta'
+
+    addProjectMediaItem({
+      id: 'asset-a-1',
+      projectId: projA,
+      kind: 'image',
+      url: 'https://gemini-ideas.b-cdn.net/gemini/uploads/alpha-img.png',
+      name: 'Alpha Asset',
+      createdAt: Date.now(),
+    })
+
+    addProjectMediaItem({
+      id: 'asset-b-1',
+      projectId: projB,
+      kind: 'video',
+      url: 'https://gemini-ideas.b-cdn.net/gemini/uploads/beta-vid.mp4',
+      name: 'Beta Asset',
+      createdAt: Date.now(),
+    })
+
+    const mediaA = loadProjectMediaFromStorage(projA)
+    const mediaB = loadProjectMediaFromStorage(projB)
+
+    // Project Alpha contains only its own assets
+    expect(mediaA.some((m) => m.id === 'asset-a-1')).toBe(true)
+    expect(mediaA.some((m) => m.id === 'asset-b-1')).toBe(false)
+
+    // Project Beta contains only its own assets
+    expect(mediaB.some((m) => m.id === 'asset-b-1')).toBe(true)
+    expect(mediaB.some((m) => m.id === 'asset-a-1')).toBe(false)
+  })
+
+  test('loadProjectMediaFromStorage rejects items belonging to another project', () => {
+    const projTarget = 'proj-gamma'
+    // Simulate corrupted storage entry where an item from another project was stored
+    mockStorage[`gemini_studio_project_media_${projTarget}`] = JSON.stringify([
+      {
+        id: 'valid-gamma',
+        projectId: projTarget,
+        kind: 'image',
+        url: 'https://cdn.example.com/gamma.png',
+      },
+      {
+        id: 'foreign-item',
+        projectId: 'proj-other',
+        kind: 'image',
+        url: 'https://cdn.example.com/other.png',
+      },
+    ])
+
+    const loaded = loadProjectMediaFromStorage(projTarget)
+    expect(loaded.some((m) => m.id === 'valid-gamma')).toBe(true)
+    expect(loaded.some((m) => m.id === 'foreign-item')).toBe(false)
+  })
 })

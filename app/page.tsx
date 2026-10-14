@@ -15,6 +15,7 @@ import {
   saveActiveProjectId,
   loadProjectMediaFromStorage,
   addProjectMediaItem,
+  addProjectMediaItems,
   deleteProjectMediaItem,
   updateProjectMediaItem,
   loadProjectFolders,
@@ -501,11 +502,11 @@ export default function Page() {
   }, [activeProjectId])
 
   const projectImages = useMemo(
-    () => projectMedia.filter((m) => m.kind === 'image' && (!m.projectId || m.projectId === activeProjectId)),
+    () => projectMedia.filter((m) => m.kind === 'image' && (m.projectId ? m.projectId === activeProjectId : true)),
     [projectMedia, activeProjectId]
   )
   const projectVideos = useMemo(
-    () => projectMedia.filter((m) => m.kind === 'video' && (!m.projectId || m.projectId === activeProjectId)),
+    () => projectMedia.filter((m) => m.kind === 'video' && (m.projectId ? m.projectId === activeProjectId : true)),
     [projectMedia, activeProjectId]
   )
 
@@ -619,7 +620,7 @@ export default function Page() {
     if (!activeProject?.id || !messages.length) return
     const currentStored = loadProjectMediaFromStorage(activeProject.id)
     const storedUrls = new Set(currentStored.map((pm) => pm.url).filter(Boolean))
-    let anyAdded = false
+    const newItemsToAdd: ProjectMediaItem[] = []
 
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i]
@@ -667,14 +668,14 @@ export default function Page() {
             storageProvider: m.storageProvider,
             createdAt: (m.timestamp || Date.now()) + uIdx,
           }
-          addProjectMediaItem(newItem)
+          newItemsToAdd.push(newItem)
           storedUrls.add(curUrl)
-          anyAdded = true
         }
       }
     }
-    if (anyAdded) {
-      setProjectMedia(loadProjectMediaFromStorage(activeProject.id))
+    if (newItemsToAdd.length > 0) {
+      const updated = addProjectMediaItems(activeProject.id, newItemsToAdd)
+      setProjectMedia(updated)
     }
   }, [messages, activeProject?.id])
 
@@ -1016,22 +1017,18 @@ export default function Page() {
 
   const libraryTagSet = useMemo(() => new Set((referenceLibrary ?? []).map((reference) => reference.tag)), [referenceLibrary])
 
-  // Collect all known project tags for quick renaming and chips
+  // Collect all known project tags for quick renaming and chips (strictly isolated to active project)
   const allProjectTags = useMemo(() => {
     const set = new Set<string>()
     for (const r of referenceLibrary ?? []) {
-      if (r.tag && (!r.projectId || r.projectId === activeProjectId)) {
+      if (r.tag && (r.projectId ? r.projectId === activeProjectId : true)) {
         set.add(r.tag)
       }
     }
     for (const m of projectMedia) {
-      if (m.tag && (!m.projectId || m.projectId === activeProjectId)) {
+      if (m.tag && (m.projectId ? m.projectId === activeProjectId : true)) {
         set.add(m.tag)
       }
-    }
-    if (activeProjectId === 'proj-earth-reborn') {
-      const knownTags = ['XERATH_V1', 'OFFICER_V1', 'DOMINION_SOLDIER_V1', 'KAEL_V1', 'DEFENSE_CHIEF_V1', 'ENV_EARTH_ORBIT_V1', 'ENV_MOTHERSHIP_EXT_V1', 'S1_A', 'S2_A']
-      for (const t of knownTags) set.add(t)
     }
     return Array.from(set)
   }, [referenceLibrary, projectMedia, activeProjectId])
@@ -1092,104 +1089,112 @@ export default function Page() {
   async function handleSyncBunny() {
     setIsSyncingBunny(true)
     try {
-      // 1. Sync references from Bunny into Convex
+      // 1. Sync references from Bunny into Convex strictly scoped to active project
       try {
-        await fetch('/api/bunny', { method: 'POST' })
+        await fetch('/api/bunny', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId: activeProjectId }),
+        })
       } catch (postErr) {
         console.warn('Bunny reference sync to Convex notice:', postErr)
       }
 
-      // 2. Fetch full inventory of uploaded & generated items on Bunny
-      const listRes = await fetch('/api/bunny')
+      // 2. Fetch project-scoped inventory of uploaded & generated items on Bunny
+      const listRes = await fetch(`/api/bunny?projectId=${encodeURIComponent(activeProjectId)}`)
       const listData = await listRes.json()
 
       if (listData?.success) {
         const incoming: ProjectMediaItem[] = []
 
-        // Episode frames
-        for (const f of listData.frames || []) {
-          incoming.push({
-            id: f.id,
-            projectId: 'proj-earth-reborn',
-            kind: 'image',
-            url: f.url,
-            name: f.name,
-            prompt: f.prompt,
-            modelId: 'gemini-3.1-flash-image',
-            modelName: 'Gemini 3.1 Flash Image',
-            aspectRatio: '16:9',
-            resolution: '2K',
-            tag: f.tag,
-            folder: f.folder || 'Scene Sequences',
-            storageProvider: 'bunny',
-            createdAt: f.dateCreated ? new Date(f.dateCreated).getTime() : 1774000000000,
-          })
+        if (activeProjectId === 'proj-earth-reborn') {
+          // Episode frames
+          for (const f of listData.frames || []) {
+            incoming.push({
+              id: f.id,
+              projectId: 'proj-earth-reborn',
+              kind: 'image',
+              url: f.url,
+              name: f.name,
+              prompt: f.prompt,
+              modelId: 'gemini-3.1-flash-image',
+              modelName: 'Gemini 3.1 Flash Image',
+              aspectRatio: '16:9',
+              resolution: '2K',
+              tag: f.tag,
+              folder: f.folder || 'Scene Sequences',
+              storageProvider: 'bunny',
+              createdAt: f.dateCreated ? new Date(f.dateCreated).getTime() : 1774000000000,
+            })
+          }
+
+          // Episode videos
+          for (const v of listData.videos || []) {
+            incoming.push({
+              id: v.id,
+              projectId: 'proj-earth-reborn',
+              kind: 'video',
+              url: v.url,
+              name: v.name,
+              prompt: v.prompt,
+              modelId: 'gemini-omni-1.1-flash-preview',
+              modelName: 'Gemini Omni Flash 1.1',
+              aspectRatio: '16:9',
+              resolution: '720p',
+              duration: '4s',
+              tag: v.tag,
+              folder: v.folder || 'Scene Sequences',
+              storageProvider: 'bunny',
+              createdAt: v.dateCreated ? new Date(v.dateCreated).getTime() : 1774000000000,
+            })
+          }
+        } else if (activeProjectId === 'proj-default-studio') {
+          // Generated items on Bunny (belong specifically to default studio showcase)
+          for (const g of listData.generated || []) {
+            incoming.push({
+              id: g.id,
+              projectId: 'proj-default-studio',
+              kind: g.kind,
+              url: g.url,
+              name: g.name,
+              prompt: g.prompt,
+              modelId: g.modelId,
+              modelName: g.modelName,
+              aspectRatio: '1:1',
+              resolution: '1K',
+              folder: g.folder || 'R&D Experiments',
+              storageProvider: 'bunny',
+              createdAt: g.dateCreated ? new Date(g.dateCreated).getTime() : Date.now(),
+            })
+          }
+
+          // User uploads on Bunny (belong specifically to default studio showcase)
+          for (const u of listData.uploads || []) {
+            incoming.push({
+              id: u.id,
+              projectId: 'proj-default-studio',
+              kind: u.kind,
+              url: u.url,
+              name: u.name,
+              prompt: 'Uploaded file from Bunny Storage.',
+              modelId: 'upload',
+              modelName: 'User Upload',
+              folder: u.folder || 'Uploaded Media',
+              storageProvider: 'bunny',
+              createdAt: u.dateCreated ? new Date(u.dateCreated).getTime() : Date.now(),
+            })
+          }
         }
 
-        // Episode videos
-        for (const v of listData.videos || []) {
-          incoming.push({
-            id: v.id,
-            projectId: 'proj-earth-reborn',
-            kind: 'video',
-            url: v.url,
-            name: v.name,
-            prompt: v.prompt,
-            modelId: 'gemini-omni-1.1-flash-preview',
-            modelName: 'Gemini Omni Flash 1.1',
-            aspectRatio: '16:9',
-            resolution: '720p',
-            duration: '4s',
-            tag: v.tag,
-            folder: v.folder || 'Scene Sequences',
-            storageProvider: 'bunny',
-            createdAt: v.dateCreated ? new Date(v.dateCreated).getTime() : 1774000000000,
-          })
+        if (incoming.length > 0) {
+          const updated = addProjectMediaItems(activeProjectId, incoming)
+          setProjectMedia(updated)
+        } else {
+          setProjectMedia(loadProjectMediaFromStorage(activeProjectId))
         }
 
-        // Generated items on Bunny (belong specifically to default studio showcase)
-        for (const g of listData.generated || []) {
-          incoming.push({
-            id: g.id,
-            projectId: 'proj-default-studio',
-            kind: g.kind,
-            url: g.url,
-            name: g.name,
-            prompt: g.prompt,
-            modelId: g.modelId,
-            modelName: g.modelName,
-            aspectRatio: '1:1',
-            resolution: '1K',
-            folder: g.folder || 'R&D Experiments',
-            storageProvider: 'bunny',
-            createdAt: g.dateCreated ? new Date(g.dateCreated).getTime() : Date.now(),
-          })
-        }
-
-        // User uploads on Bunny (belong specifically to default studio showcase)
-        for (const u of listData.uploads || []) {
-          incoming.push({
-            id: u.id,
-            projectId: 'proj-default-studio',
-            kind: u.kind,
-            url: u.url,
-            name: u.name,
-            prompt: 'Uploaded file from Bunny Storage.',
-            modelId: 'upload',
-            modelName: 'User Upload',
-            folder: u.folder || 'Uploaded Media',
-            storageProvider: 'bunny',
-            createdAt: u.dateCreated ? new Date(u.dateCreated).getTime() : Date.now(),
-          })
-        }
-
-        for (const item of incoming) {
-          addProjectMediaItem(item)
-        }
-
-        setProjectMedia(loadProjectMediaFromStorage(activeProjectId))
         setCopyNotice(
-          `Connected Bunny Storage: ${listData.totalFiles} items synced (${listData.counts?.references ?? 0} references)!`
+          `Connected Bunny Storage: synced assets strictly for "${activeProject?.name || activeProjectId}" (${listData.counts?.references ?? 0} references)!`
         )
       }
     } catch (err) {

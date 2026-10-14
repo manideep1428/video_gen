@@ -131,4 +131,28 @@ describe('resolveReferences with clientReferences and local project media', () =
     expect(result3.applied.length).toBe(1)
     expect(result3.missing).toEqual([])
   })
+
+  test('strictly rejects clientReferences belonging to another project', async () => {
+    const sampleBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    const dataUrl = `data:image/png;base64,${sampleBase64}`
+
+    const result = await resolveReferences(['PROJ_B_TAG'], {
+      limit: 5,
+      byteBudget: 20 * 1024 * 1024,
+      convexUrl: undefined,
+      projectId: 'proj-alpha',
+      clientReferences: [
+        {
+          tag: 'PROJ_B_TAG',
+          url: dataUrl,
+          projectId: 'proj-beta', // Belongs to beta, should NOT be resolved in alpha!
+          mimeType: 'image/png',
+        },
+      ],
+    })
+
+    expect(result.applied).toEqual([])
+    expect(result.missing).toEqual(['PROJ_B_TAG'])
+    expect(result.references.length).toBe(0)
+  })
 })

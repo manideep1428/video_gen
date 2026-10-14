@@ -12,6 +12,7 @@ export type ClientReferenceItem = {
   label?: string
   mimeType?: string
   size?: number
+  projectId?: string
 }
 
 export type ResolvedReference = {
@@ -30,14 +31,16 @@ export type ReferenceResolution = {
   skipped: string[]
 }
 
-const FETCH_TIMEOUT_MS = 20_000
+const FETCH_TIMEOUT_MS = 10_000
 const PUBLIC_DIR = path.resolve(process.cwd(), 'public')
+const resolvedImageCache = new Map<string, { mimeType: string; data: string; size: number }>()
+const MAX_CACHE_SIZE = 100
 
 /**
  * Resolve @TAGs to reference images.
  * Supports:
- * 1. Convex stored references
- * 2. Client-provided project references (from Project Assets / projectMedia)
+ * 1. Convex stored references (strictly isolated per project)
+ * 2. Client-provided project references (strictly isolated per project)
  * 3. Local disk files (/uploads/..., /generated/...)
  * 4. Data URLs (data:image/...;base64,...)
  * 5. Bunny.net pull-zone CDN URLs
@@ -59,6 +62,10 @@ export async function resolveReferences(
   const clientRefMap = new Map<string, ClientReferenceItem>()
   for (const cr of options.clientReferences ?? []) {
     if (cr && (cr.url || cr.dataUrl)) {
+      // Strict project isolation: ignore client references from other projects
+      if (cr.projectId && options.projectId && cr.projectId !== options.projectId) {
+        continue
+      }
       const registerClient = (k?: string | null) => {
         if (!k) return
         clientRefMap.set(k, cr)
@@ -167,6 +174,18 @@ export async function resolveReferences(
       const rawUrl = record.url || record.dataUrl
       if (!rawUrl) return null
 
+      // Check cache first for instant resolution
+      const cached = resolvedImageCache.get(rawUrl)
+      if (cached) {
+        return {
+          tag: record.tag,
+          label: record.label,
+          mimeType: cached.mimeType,
+          data: cached.data,
+          size: cached.size,
+        }
+      }
+
       try {
         let mimeType = record.mimeType || 'image/jpeg'
         let base64Data = ''
@@ -228,6 +247,11 @@ export async function resolveReferences(
         if (base64Data) {
           const size = Math.floor((base64Data.length * 3) / 4)
           if (size <= MAX_REFERENCE_BYTES) {
+            if (resolvedImageCache.size >= MAX_CACHE_SIZE) {
+              const oldestKey = resolvedImageCache.keys().next().value
+              if (oldestKey) resolvedImageCache.delete(oldestKey)
+            }
+            resolvedImageCache.set(rawUrl, { mimeType, data: base64Data, size })
             return {
               tag: record.tag,
               label: record.label,

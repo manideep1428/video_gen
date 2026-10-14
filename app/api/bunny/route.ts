@@ -54,8 +54,22 @@ export async function GET(request: Request) {
     const config = getBunnyStorageConfig()
     const { searchParams } = new URL(request.url)
     const category = searchParams.get('category') // 'all' | 'references' | 'frames' | 'videos' | 'generated' | 'uploads'
+    const projectId = searchParams.get('projectId')
 
-    const allFiles = await listAllBunnyFiles('')
+    let allFiles: BunnyObjectInfo[]
+    if (projectId === 'proj-earth-reborn') {
+      allFiles = await listAllBunnyFiles('earth-reborn/')
+    } else if (projectId === 'proj-default-studio') {
+      allFiles = await listAllBunnyFiles('gemini/')
+    } else if (projectId && projectId !== 'all') {
+      try {
+        allFiles = await listAllBunnyFiles(`gemini/projects/${projectId}/`)
+      } catch {
+        allFiles = []
+      }
+    } else {
+      allFiles = await listAllBunnyFiles('')
+    }
 
     // 1. References in Bunny: earth-reborn/shared/references/
     const referenceFiles = allFiles.filter((f) => f.path.startsWith('earth-reborn/shared/references/'))
@@ -180,6 +194,8 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const body = await request.json().catch(() => ({}))
+    const projectId = typeof body?.projectId === 'string' && body.projectId ? body.projectId : 'proj-earth-reborn'
     const config = getBunnyStorageConfig()
     const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
     if (!convexUrl) {
@@ -187,7 +203,13 @@ export async function POST(request: Request) {
     }
 
     const client = new ConvexHttpClient(convexUrl)
-    const allFiles = await listAllBunnyFiles('earth-reborn/shared/references/')
+    const refPrefix = projectId === 'proj-earth-reborn' ? 'earth-reborn/shared/references/' : `gemini/projects/${projectId}/references/`
+    let allFiles: BunnyObjectInfo[]
+    try {
+      allFiles = await listAllBunnyFiles(refPrefix)
+    } catch {
+      allFiles = []
+    }
     const synced: Array<{ tag: string; label: string; url: string; replaced: boolean }> = []
 
     for (const f of allFiles) {
@@ -198,7 +220,7 @@ export async function POST(request: Request) {
 
       const label = labelForTag(tag)
       const res = await client.mutation(api.references.saveBunny, {
-        projectId: 'proj-earth-reborn',
+        projectId,
         tag,
         label,
         externalUrl: f.url,

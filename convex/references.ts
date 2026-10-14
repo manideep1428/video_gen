@@ -82,16 +82,14 @@ export const save = mutation({
 
     const label = args.label?.trim().slice(0, MAX_LABEL_LENGTH) || undefined
     const now = Date.now()
-    const existing = args.projectId
-      ? await ctx.db
-          .query('references')
-          .withIndex('by_project', (q) => q.eq('projectId', args.projectId))
-          .filter((q) => q.eq(q.field('tag'), tag))
-          .first()
-      : await ctx.db.query('references').withIndex('by_tag', (q) => q.eq('tag', tag)).first()
+    const effectiveProjectId = args.projectId || 'proj-default-studio'
+    const existing = await ctx.db
+      .query('references')
+      .withIndex('by_project_tag', (q) => q.eq('projectId', effectiveProjectId).eq('tag', tag))
+      .first()
 
     const document = {
-      projectId: args.projectId,
+      projectId: effectiveProjectId,
       tag,
       label,
       storageId: args.storageId,
@@ -141,16 +139,14 @@ export const saveBunny = mutation({
 
     const label = args.label?.trim().slice(0, MAX_LABEL_LENGTH) || undefined
     const now = Date.now()
-    const existing = args.projectId
-      ? await ctx.db
-          .query('references')
-          .withIndex('by_project', (q) => q.eq('projectId', args.projectId))
-          .filter((q) => q.eq(q.field('tag'), tag))
-          .first()
-      : await ctx.db.query('references').withIndex('by_tag', (q) => q.eq('tag', tag)).first()
+    const effectiveProjectId = args.projectId || 'proj-default-studio'
+    const existing = await ctx.db
+      .query('references')
+      .withIndex('by_project_tag', (q) => q.eq('projectId', effectiveProjectId).eq('tag', tag))
+      .first()
 
     const document = {
-      projectId: args.projectId,
+      projectId: effectiveProjectId,
       tag,
       label,
       externalUrl: args.externalUrl,
@@ -204,37 +200,20 @@ export const remove = mutation({
   },
 })
 
-/** Full library, sorted by tag, with display URLs and provider metadata, optionally filtered by project. */
+/** Full library, sorted by tag, with display URLs and provider metadata, strictly isolated by project. */
 export const list = query({
   args: { projectId: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    let references: Doc<'references'>[]
-    if (args.projectId) {
-      references = await ctx.db
-        .query('references')
-        .withIndex('by_project', (q) => q.eq('projectId', args.projectId))
-        .take(MAX_LIBRARY_SIZE)
-
-      if (args.projectId === 'proj-earth-reborn') {
-        const legacy = await ctx.db
-          .query('references')
-          .filter((q) => q.eq(q.field('projectId'), undefined))
-          .take(MAX_LIBRARY_SIZE)
-        const seenIds = new Set(references.map((r) => r._id))
-        for (const leg of legacy) {
-          if (!seenIds.has(leg._id)) {
-            references.push(leg)
-          }
-        }
-      }
-    } else {
-      references = await ctx.db.query('references').withIndex('by_tag').take(MAX_LIBRARY_SIZE)
-    }
+    const effectiveProjectId = args.projectId || 'proj-default-studio'
+    const references = await ctx.db
+      .query('references')
+      .withIndex('by_project', (q) => q.eq('projectId', effectiveProjectId))
+      .take(MAX_LIBRARY_SIZE)
     return await Promise.all(references.map((reference) => withUrl(ctx, reference)))
   },
 })
 
-/** Look up references for the @TAGs found in a script, optionally scoped to active project. Unknown tags are omitted. */
+/** Look up references for the @TAGs found in a script, strictly isolated to active project with indexed O(1) performance. Unknown tags are omitted. */
 export const getByTags = query({
   args: {
     tags: v.array(v.string()),
@@ -242,44 +221,31 @@ export const getByTags = query({
   },
   handler: async (ctx, args) => {
     const tags = [...new Set(args.tags.map(normalizeTag).filter((tag): tag is string => tag !== null))].slice(0, MAX_LOOKUP_TAGS)
+    const effectiveProjectId = args.projectId || 'proj-default-studio'
+
     const found = await Promise.all(
       tags.map(async (tag) => {
-        const candidates = [
-          tag,
-          tag.replace(/_/g, ''),
+        // 1. Direct O(1) indexed check on canonical normalized tag
+        const primary = await ctx.db
+          .query('references')
+          .withIndex('by_project_tag', (q) => q.eq('projectId', effectiveProjectId).eq('tag', tag))
+          .first()
+        if (primary) return primary
+
+        // 2. Fallback for custom formatted tags within this isolated project
+        const altVariants = [
           tag.replace(/_/g, '-'),
+          tag.replace(/_/g, ''),
           tag.toLowerCase(),
-          tag.replace(/_/g, '').toLowerCase(),
           tag.replace(/_/g, '-').toLowerCase(),
         ]
-        const uniqueCandidates = [...new Set(candidates)]
-
-        if (args.projectId) {
-          for (const cand of uniqueCandidates) {
-            const inProj = await ctx.db
-              .query('references')
-              .withIndex('by_project', (q) => q.eq('projectId', args.projectId))
-              .filter((q) => q.eq(q.field('tag'), cand))
-              .first()
-            if (inProj) return inProj
-          }
-
-          if (args.projectId === 'proj-earth-reborn') {
-            for (const cand of uniqueCandidates) {
-              const legacy = await ctx.db
-                .query('references')
-                .withIndex('by_tag', (q) => q.eq('tag', cand))
-                .filter((q) => q.eq(q.field('projectId'), undefined))
-                .first()
-              if (legacy) return legacy
-            }
-          }
-          return null
-        }
-
-        for (const cand of uniqueCandidates) {
-          const rec = await ctx.db.query('references').withIndex('by_tag', (q) => q.eq('tag', cand)).first()
-          if (rec) return rec
+        for (const cand of altVariants) {
+          if (cand === tag) continue
+          const secondary = await ctx.db
+            .query('references')
+            .withIndex('by_project_tag', (q) => q.eq('projectId', effectiveProjectId).eq('tag', cand))
+            .first()
+          if (secondary) return secondary
         }
         return null
       })
