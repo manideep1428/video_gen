@@ -724,15 +724,12 @@ export function loadProjectMediaFromStorage(projectId: string): ProjectMediaItem
             continue
           }
         }
-        // C) If item has another projectId, reject
-        if (item.projectId && item.projectId !== projectId) {
+        // C) Strict Project Isolation: Only load items that explicitly belong to this projectId
+        if (item.projectId !== projectId) {
           continue
         }
 
-        map.set(item.id, {
-          ...item,
-          projectId,
-        })
+        map.set(item.id, item)
       }
       const merged = Array.from(map.values())
       try {
@@ -810,18 +807,18 @@ export function updateProjectMediaItem(
 
 export function loadProjectFolders(projectId: string): string[] {
   if (typeof window === 'undefined') {
-    return DEFAULT_PROJECT_FOLDERS[projectId] || ['Characters', 'Environments', 'Scene Sequences']
+    return DEFAULT_PROJECT_FOLDERS[projectId] || []
   }
   try {
     const raw = localStorage.getItem(`${FOLDERS_STORAGE_PREFIX}${projectId}`)
     if (raw) {
       const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed
+      if (Array.isArray(parsed)) return parsed
     }
   } catch (e) {
     console.error(`Failed to load folders for project ${projectId}:`, e)
   }
-  const defaults = DEFAULT_PROJECT_FOLDERS[projectId] || ['Characters', 'Environments', 'Scene Sequences']
+  const defaults = DEFAULT_PROJECT_FOLDERS[projectId] || []
   try {
     localStorage.setItem(`${FOLDERS_STORAGE_PREFIX}${projectId}`, JSON.stringify(defaults))
   } catch {}

@@ -95,13 +95,21 @@ export function ProjectAssetsExplorer({
   const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // Group items by folder
+  // Strictly project-scoped collections
+  const projectScopedItems = useMemo(() => {
+    return items.filter((item) => (projectId ? item.projectId === projectId : true))
+  }, [items, projectId])
+
+  const projectScopedReferences = useMemo(() => {
+    return referenceLibrary.filter((ref) => (projectId ? ref.projectId === projectId : true))
+  }, [referenceLibrary, projectId])
+
+  // Group items by folder (strictly scoped to this project)
   const folderCounts = useMemo(() => {
     const counts: Record<string, number> = {}
     for (const f of folders) counts[f] = 0
     let unassigned = 0
-    for (const item of items) {
-      if (projectId && item.projectId && item.projectId !== projectId) continue
+    for (const item of projectScopedItems) {
       if (item.folder && counts[item.folder] !== undefined) {
         counts[item.folder]++
       } else if (item.folder) {
@@ -111,16 +119,11 @@ export function ProjectAssetsExplorer({
       }
     }
     return { counts, unassigned }
-  }, [folders, items, projectId])
+  }, [folders, projectScopedItems])
 
   // Filter items based on selected folder, search query, and media kind filter
   const displayedItems = useMemo(() => {
-    return items.filter((item) => {
-      // 0. Strict Project Isolation Guard
-      if (projectId && item.projectId && item.projectId !== projectId) {
-        return false
-      }
-
+    return projectScopedItems.filter((item) => {
       // 1. Folder filter
       if (selectedFolder !== 'all') {
         if (selectedFolder === 'unassigned') {
@@ -149,19 +152,18 @@ export function ProjectAssetsExplorer({
 
       return true
     })
-  }, [items, selectedFolder, mediaKindFilter, filterQuery, projectId])
+  }, [projectScopedItems, selectedFolder, mediaKindFilter, filterQuery])
 
-  // References list (when selectedFolder is 'references' or 'all')
+  // References list (when selectedFolder is 'references' or 'all', strictly scoped to this project)
   const displayedReferences = useMemo(() => {
     if (selectedFolder !== 'all' && selectedFolder !== 'references') return []
     if (mediaKindFilter === 'videos') return []
-    return referenceLibrary.filter((ref) => {
-      if (projectId && ref.projectId && ref.projectId !== projectId) return false
+    return projectScopedReferences.filter((ref) => {
       if (!filterQuery.trim()) return true
       const q = filterQuery.toLowerCase()
       return ref.tag.toLowerCase().includes(q) || (ref.label && ref.label.toLowerCase().includes(q))
     })
-  }, [referenceLibrary, selectedFolder, mediaKindFilter, filterQuery, projectId])
+  }, [projectScopedReferences, selectedFolder, mediaKindFilter, filterQuery])
 
   function handleCreateFolderSubmit() {
     const clean = newFolderName.trim()
@@ -409,7 +411,7 @@ export function ProjectAssetsExplorer({
                 selectedFolder === 'all' ? 'bg-black/20 text-black' : 'opacity-60'
               )}
             >
-              {items.length + referenceLibrary.length}
+              {projectScopedItems.length + projectScopedReferences.length}
             </span>
           </button>
 
@@ -506,7 +508,7 @@ export function ProjectAssetsExplorer({
                 selectedFolder === 'references' ? 'bg-black/20 text-black' : 'opacity-60'
               )}
             >
-              {referenceLibrary.length}
+              {projectScopedReferences.length}
             </span>
           </button>
 

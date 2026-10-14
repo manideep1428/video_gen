@@ -1347,12 +1347,12 @@ function hashString(str: string): number {
 }
 
 const PUBLIC_DIR = path.join(process.cwd(), 'public')
-const SERVABLE_MEDIA_DIRS = ['uploads', 'generated'].map((dir) => path.join(PUBLIC_DIR, dir) + path.sep)
+const SERVABLE_MEDIA_DIRS = ['uploads', 'generated', 'ref'].map((dir) => path.join(PUBLIC_DIR, dir) + path.sep)
 
 /**
- * Base64 bytes for the primary attachment: a file under public/uploads or
- * public/generated, or an inline data URL. Paths that escape those folders
- * (e.g. "/uploads/../../client_secrets.json") are rejected.
+ * Base64 bytes for the primary attachment: a file under public/ref, public/generated,
+ * public/uploads, or an inline data URL. Paths that escape those folders
+ * (e.g. "/ref/../../client_secrets.json") are rejected.
  */
 function loadAttachmentBase64(attachment: any): string {
   const urlCandidate =
@@ -1364,17 +1364,20 @@ function loadAttachmentBase64(attachment: any): string {
 
   if (!urlCandidate) return ''
 
-  // Normalize path if given as full URL e.g. http://localhost:3000/uploads/...
+  // Normalize path if given as full URL e.g. http://localhost:3000/ref/...
   let normalizedUrl = urlCandidate
+  const refIdx = normalizedUrl.indexOf('/ref/')
   const uploadsIdx = normalizedUrl.indexOf('/uploads/')
   const generatedIdx = normalizedUrl.indexOf('/generated/')
-  if (uploadsIdx !== -1) {
+  if (refIdx !== -1) {
+    normalizedUrl = normalizedUrl.slice(refIdx)
+  } else if (uploadsIdx !== -1) {
     normalizedUrl = normalizedUrl.slice(uploadsIdx)
   } else if (generatedIdx !== -1) {
     normalizedUrl = normalizedUrl.slice(generatedIdx)
   }
 
-  if (normalizedUrl.startsWith('/uploads/') || normalizedUrl.startsWith('/generated/')) {
+  if (normalizedUrl.startsWith('/ref/') || normalizedUrl.startsWith('/uploads/') || normalizedUrl.startsWith('/generated/')) {
     const filePath = path.resolve(PUBLIC_DIR, normalizedUrl.slice(1))
     if (!SERVABLE_MEDIA_DIRS.some((dir) => filePath.startsWith(dir)) || !existsSync(filePath)) return ''
     try {
@@ -1420,10 +1423,10 @@ async function loadAttachmentBase64Async(attachment: any): Promise<string> {
 
   if (!urlCandidate) return ''
 
-  // If candidate is a full URL pointing to public/uploads or public/generated
+  // If candidate is a full URL pointing to public/ref, public/uploads, or public/generated
   try {
-    if (urlCandidate.includes('/uploads/') || urlCandidate.includes('/generated/')) {
-      const match = urlCandidate.match(/\/(uploads|generated)\/[^\s?#]+/)
+    if (urlCandidate.includes('/ref/') || urlCandidate.includes('/uploads/') || urlCandidate.includes('/generated/')) {
+      const match = urlCandidate.match(/\/(ref|uploads|generated)\/[^\s?#]+/)
       if (match) {
         const filePath = path.resolve(PUBLIC_DIR, match[0].slice(1))
         if (SERVABLE_MEDIA_DIRS.some((dir) => filePath.startsWith(dir)) && existsSync(filePath)) {

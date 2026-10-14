@@ -49,6 +49,54 @@ function validateImage(bytes: Uint8Array, contentType: string) {
   }
 }
 
+/**
+ * List local reference files in public/ref/ so the UI can detect them as ready
+ * and point them to chat.
+ */
+export async function GET() {
+  try {
+    const publicRefDir = path.resolve(process.cwd(), 'public', 'ref')
+    const localReferences: {
+      tag: string
+      url: string
+      label: string
+      fileName: string
+      mimeType: string
+      size: number
+    }[] = []
+
+    if (existsSync(publicRefDir)) {
+      const { readdirSync, statSync } = await import('node:fs')
+      const files = readdirSync(publicRefDir)
+      for (const file of files) {
+        const ext = path.extname(file).toLowerCase()
+        if (!['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext)) continue
+        const fullPath = path.join(publicRefDir, file)
+        const stat = statSync(fullPath)
+        const base = path.basename(file, ext)
+        const cleanTag = normalizeTag(base.replace(/^@/, '')) || base.replace(/^@/, '').toUpperCase()
+
+        localReferences.push({
+          tag: cleanTag,
+          url: `/ref/${file}`,
+          label: base,
+          fileName: file,
+          mimeType: imageMimeFromPath(file),
+          size: stat.size,
+        })
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      localReferences,
+    })
+  } catch (error) {
+    console.error('Failed to list public/ref references:', error)
+    return NextResponse.json({ error: 'Failed to list local references' }, { status: 500 })
+  }
+}
+
 export async function POST(request: Request) {
   let uploadedPath: string | null = null
   try {

@@ -1,29 +1,31 @@
 import { NextResponse } from 'next/server'
-import { writeFileSync, existsSync, mkdirSync } from 'fs'
-import path from 'path'
+import { ConvexHttpClient } from 'convex/browser'
+import { api } from '@/convex/_generated/api'
+import { normalizeTag } from '@/lib/reference-tags'
 
 export const maxDuration = 60
 
 export async function POST(request: Request) {
   try {
     const contentType = request.headers.get('content-type') || ''
-    const uploadsDir = path.join(process.cwd(), 'public', 'uploads')
-
-    if (!existsSync(uploadsDir)) {
-      mkdirSync(uploadsDir, { recursive: true })
-    }
 
     let fileName = ''
     let mimeType = ''
     let buffer: Buffer | null = null
     let mode = 'image'
     let chatId = 'default'
+    let tagParam = ''
+    let projectIdParam: string | undefined = undefined
+    let labelParam: string | undefined = undefined
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData()
       const file = formData.get('file') as File | null
       mode = (formData.get('mode') as string) || 'image'
       chatId = (formData.get('chatId') as string) || 'default'
+      tagParam = (formData.get('tag') as string) || ''
+      projectIdParam = (formData.get('projectId') as string) || (chatId.startsWith('proj-') ? chatId : undefined)
+      labelParam = (formData.get('label') as string) || undefined
 
       if (!file) {
         return NextResponse.json({ error: 'No file uploaded' }, { status: 400 })
@@ -40,6 +42,9 @@ export async function POST(request: Request) {
       chatId = body.chatId || 'default'
       fileName = body.name || `attachment-${Date.now()}`
       mimeType = body.mimeType || 'image/png'
+      tagParam = body.tag || ''
+      projectIdParam = body.projectId || (chatId.startsWith('proj-') ? chatId : undefined)
+      labelParam = body.label || undefined
 
       const rawDataUrl = body.dataUrl || ''
       if (!rawDataUrl) {
@@ -89,40 +94,103 @@ export async function POST(request: Request) {
     const rawExt = extMatch ? extMatch[1].toLowerCase() : isVideo ? 'mp4' : 'png'
     const cleanExt = rawExt.replace(/[^a-z0-9]/g, '')
     const safeName = `ref-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${cleanExt}`
-    const targetFilePath = path.join(uploadsDir, safeName)
 
-    writeFileSync(targetFilePath, buffer)
-    const publicUrl = `/uploads/${safeName}`
+    // Derive tag if provided or present in filename (e.g. "@HERO_V1.png" -> "HERO_V1")
+    let finalTag = tagParam ? normalizeTag(tagParam) : null
+    if (!finalTag) {
+      const matchTag = fileName.match(/@([a-zA-Z0-9_-]+)/)
+      if (matchTag) {
+        finalTag = normalizeTag(matchTag[1])
+      }
+    }
 
-    let finalUrl = publicUrl
-    let provider: 'bunny' | 'local' = 'local'
+    let finalUrl = ''
+    let provider: 'bunny' | 'convex' = 'bunny'
     let bunnyPath: string | undefined = undefined
     let storageWarning: string | undefined = undefined
 
+    // 1. Primary path: Upload buffer directly to Bunny CDN storage (never written to local disk)
     try {
       const { uploadUploadedFile } = await import('@/lib/bunny-storage')
       const uploaded = await uploadUploadedFile(new Uint8Array(buffer), fileName || safeName, mimeType)
       finalUrl = uploaded.url
       provider = 'bunny'
       bunnyPath = uploaded.path
+
+      // If tagged or chatId is 'references', save reference in Convex
+      const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
+      if (convexUrl && finalTag && !isVideo) {
+        try {
+          const client = new ConvexHttpClient(convexUrl)
+          await client.mutation(api.references.saveBunny, {
+            projectId: projectIdParam,
+            tag: finalTag,
+            label: labelParam || fileName.replace(/\.[^/.]+$/, ''),
+            externalUrl: uploaded.url,
+            bunnyPath: uploaded.path,
+            mimeType,
+            size: buffer.length,
+            checksum: uploaded.checksum,
+            source: 'upload',
+          })
+        } catch (convexSyncErr) {
+          console.warn('Convex reference record sync notice:', convexSyncErr)
+        }
+      }
     } catch (bunnyErr: any) {
-      console.warn('Bunny upload notice (falling back to local file):', bunnyErr?.message || bunnyErr)
-      storageWarning = bunnyErr instanceof Error ? bunnyErr.message : 'Saved to local storage fallback'
+      console.warn('Bunny upload notice, attempting Convex storage fallback:', bunnyErr?.message || bunnyErr)
+      storageWarning = bunnyErr instanceof Error ? bunnyErr.message : 'Bunny storage unavailable'
+
+      // 2. Fallback path: Direct storage in Convex (preserving zero local storage writes)
+      const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
+      if (convexUrl) {
+        try {
+          const client = new ConvexHttpClient(convexUrl)
+          const uploadUrl = await client.mutation(api.references.generateUploadUrl)
+          const convRes = await fetch(uploadUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': mimeType },
+            body: buffer,
+          })
+          if (convRes.ok) {
+            const { storageId } = await convRes.json()
+            provider = 'convex'
+            if (finalTag && !isVideo) {
+              await client.mutation(api.references.save, {
+                projectId: projectIdParam,
+                tag: finalTag,
+                label: labelParam || fileName.replace(/\.[^/.]+$/, ''),
+                storageId,
+              })
+            }
+          }
+        } catch (convexStoreErr) {
+          console.error('Convex storage fallback failed:', convexStoreErr)
+        }
+      }
+    }
+
+    if (!finalUrl && provider !== 'convex') {
+      return NextResponse.json(
+        { error: 'Storage upload failed. Ensure Bunny Storage or Convex is configured.' },
+        { status: 502 }
+      )
     }
 
     return NextResponse.json({
       success: true,
       url: finalUrl,
-      localUrl: publicUrl,
       provider,
       storageProvider: provider,
       bunnyPath,
       storageWarning,
+      tag: finalTag || undefined,
       name: fileName,
       kind,
       mimeType,
       size: buffer.length,
       chatId,
+      projectId: projectIdParam,
     })
   } catch (error) {
     console.error('Upload processing error:', error)

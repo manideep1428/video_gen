@@ -502,11 +502,11 @@ export default function Page() {
   }, [activeProjectId])
 
   const projectImages = useMemo(
-    () => projectMedia.filter((m) => m.kind === 'image' && (m.projectId ? m.projectId === activeProjectId : true)),
+    () => projectMedia.filter((m) => m.kind === 'image' && m.projectId === activeProjectId),
     [projectMedia, activeProjectId]
   )
   const projectVideos = useMemo(
-    () => projectMedia.filter((m) => m.kind === 'video' && (m.projectId ? m.projectId === activeProjectId : true)),
+    () => projectMedia.filter((m) => m.kind === 'video' && m.projectId === activeProjectId),
     [projectMedia, activeProjectId]
   )
 
@@ -542,6 +542,9 @@ export default function Page() {
     saveProjectsToStorage(updated)
     setActiveProjectId(newId)
     saveActiveProjectId(newId)
+    setProjectMedia([])
+    setProjectFolders([])
+    setAttachments([])
     setChatId(newProj.activeChatId!)
     if (typeof window !== 'undefined') {
       window.history.replaceState(null, '', `?chat=${newProj.activeChatId}`)
@@ -881,6 +884,28 @@ export default function Page() {
   const [uploadDialog, setUploadDialog] = useState<{ open: boolean; presetTag?: string }>({ open: false })
   const [generatedTagTarget, setGeneratedTagTarget] = useState<{ url: string; label?: string } | null>(null)
   const [dismissedTags, setDismissedTags] = useState<Set<string>>(() => new Set())
+  const [localRefItems, setLocalRefItems] = useState<ReferenceItem[]>([])
+
+  useEffect(() => {
+    fetch('/api/references')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.success && Array.isArray(data.localReferences)) {
+          const items: ReferenceItem[] = data.localReferences.map((lr: any) => ({
+            _id: `local-ref-${lr.tag}` as any,
+            tag: lr.tag,
+            url: lr.url,
+            label: lr.label || lr.tag,
+            category: 'local-disk',
+            mimeType: lr.mimeType,
+            size: lr.size,
+          }))
+          setLocalRefItems(items)
+        }
+      })
+      .catch((err) => console.warn('Could not load local public/ref items:', err))
+  }, [])
+
   const referenceLibrary = useQuery(api.references.list, { projectId: activeProjectId })
 
   const promptTags = useMemo(() => extractTags(prompt), [prompt])
@@ -924,21 +949,31 @@ export default function Page() {
       }
     }
 
+    // 0. Local public/ref/ tagged files (pointed straight to chat)
+    for (const lr of localRefItems) {
+      register(lr.tag, lr)
+    }
+
+    // 1. Convex stored references (strictly isolated to active project)
     for (const reference of referenceLibrary ?? []) {
-      if (!reference.projectId || reference.projectId === activeProjectId) {
+      if (reference.projectId === activeProjectId) {
         register(reference.tag, reference)
       }
     }
+
+    // 2. Convex tag lookup (strictly isolated to active project)
     for (const reference of tagLookup ?? []) {
-      if (!reference.projectId || reference.projectId === activeProjectId) {
+      if (reference.projectId === activeProjectId) {
         register(reference.tag, reference)
       }
     }
+
+    // 3. Project media (strictly isolated to active project)
     for (const m of projectMedia) {
-      if (m.tag && (!m.projectId || m.projectId === activeProjectId)) {
+      if (m.tag && m.projectId === activeProjectId) {
         const item: ReferenceItem = {
           _id: m.id as any,
-          projectId: m.projectId || activeProjectId,
+          projectId: m.projectId,
           tag: m.tag,
           url: m.url,
           label: m.name,
@@ -948,7 +983,7 @@ export default function Page() {
       }
     }
     return map
-  }, [referenceLibrary, tagLookup, projectMedia, activeProjectId])
+  }, [localRefItems, referenceLibrary, tagLookup, projectMedia, activeProjectId])
 
   const availableReferenceList = useMemo(() => {
     const list: ReferenceItem[] = []
@@ -1021,12 +1056,12 @@ export default function Page() {
   const allProjectTags = useMemo(() => {
     const set = new Set<string>()
     for (const r of referenceLibrary ?? []) {
-      if (r.tag && (r.projectId ? r.projectId === activeProjectId : true)) {
+      if (r.tag && r.projectId === activeProjectId) {
         set.add(r.tag)
       }
     }
     for (const m of projectMedia) {
-      if (m.tag && (m.projectId ? m.projectId === activeProjectId : true)) {
+      if (m.tag && m.projectId === activeProjectId) {
         set.add(m.tag)
       }
     }

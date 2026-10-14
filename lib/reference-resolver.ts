@@ -33,18 +33,96 @@ export type ReferenceResolution = {
 
 const FETCH_TIMEOUT_MS = 10_000
 const PUBLIC_DIR = path.resolve(process.cwd(), 'public')
+const REF_DIR = path.resolve(PUBLIC_DIR, 'ref')
 const resolvedImageCache = new Map<string, { mimeType: string; data: string; size: number }>()
 const MAX_CACHE_SIZE = 100
 
+const REF_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']
+
+export function findLocalRefFile(tag: string): { filePath: string; mimeType: string; fileName: string } | null {
+  if (!existsSync(REF_DIR)) return null
+  const clean = tag.replace(/^@/, '').trim()
+  if (!clean) return null
+
+  const norm = normalizeTag(clean)
+  const candidates = new Set<string>()
+  candidates.add(clean)
+  candidates.add(clean.toLowerCase())
+  candidates.add(clean.toUpperCase())
+  candidates.add(clean.replace(/-/g, '_'))
+  candidates.add(clean.replace(/_/g, '-'))
+  candidates.add(clean.replace(/-/g, '_').toLowerCase())
+  candidates.add(clean.replace(/-/g, '_').toUpperCase())
+  candidates.add(clean.replace(/_/g, '-').toLowerCase())
+  candidates.add(clean.replace(/_/g, '-').toUpperCase())
+  const compact = clean.replace(/[-_]/g, '')
+  if (compact) {
+    candidates.add(compact)
+    candidates.add(compact.toLowerCase())
+    candidates.add(compact.toUpperCase())
+  }
+  if (norm) {
+    candidates.add(norm)
+    candidates.add(norm.toLowerCase())
+    candidates.add(norm.toUpperCase())
+    candidates.add(norm.replace(/_/g, '-'))
+    candidates.add(norm.replace(/_/g, '-').toLowerCase())
+  }
+
+  // 1. Direct path existence checks
+  for (const cand of candidates) {
+    for (const ext of REF_EXTENSIONS) {
+      const p = path.join(REF_DIR, `${cand}${ext}`)
+      if (existsSync(p)) {
+        const mimeType = ext === '.png' ? 'image/png'
+          : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+          : ext === '.webp' ? 'image/webp'
+          : ext === '.gif' ? 'image/gif'
+          : 'image/svg+xml'
+        return { filePath: p, mimeType, fileName: `${cand}${ext}` }
+      }
+    }
+  }
+
+  // 2. Directory scan fallback (case-insensitive filename search)
+  try {
+    const { readdirSync } = require('fs')
+    const files: string[] = readdirSync(REF_DIR)
+    for (const file of files) {
+      const ext = path.extname(file).toLowerCase()
+      if (!REF_EXTENSIONS.includes(ext)) continue
+      const base = path.basename(file, ext)
+      const baseNorm = normalizeTag(base) || base
+      const baseCompact = base.replace(/[-_]/g, '').toLowerCase()
+
+      for (const cand of candidates) {
+        if (
+          base.toLowerCase() === cand.toLowerCase() ||
+          baseNorm.toLowerCase() === cand.toLowerCase() ||
+          (baseCompact && baseCompact === cand.replace(/[-_]/g, '').toLowerCase())
+        ) {
+          const filePath = path.join(REF_DIR, file)
+          const mimeType = ext === '.png' ? 'image/png'
+            : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+            : ext === '.webp' ? 'image/webp'
+            : ext === '.gif' ? 'image/gif'
+            : 'image/svg+xml'
+          return { filePath, mimeType, fileName: file }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('public/ref directory scan notice:', err)
+  }
+
+  return null
+}
+
 /**
- * Resolve @TAGs to reference images.
- * Supports:
- * 1. Convex stored references (strictly isolated per project)
- * 2. Client-provided project references (strictly isolated per project)
- * 3. Local disk files (/uploads/..., /generated/...)
- * 4. Data URLs (data:image/...;base64,...)
- * 5. Bunny.net pull-zone CDN URLs
- * 6. Safe HTTP/HTTPS storage URLs
+ * Resolve @TAGs to reference images with 3-tier hierarchy:
+ * Tier 1: Local public/ref/ directory (matching @TAG image files on local disk)
+ * Tier 2: Bunny CDN / Convex stored references (strictly isolated per project)
+ * Tier 3: If not found in Tier 1 or Tier 2, report tag as missing so chat can ask for it
  */
 export async function resolveReferences(
   tags: string[],
@@ -58,7 +136,51 @@ export async function resolveReferences(
 ): Promise<ReferenceResolution> {
   if (tags.length === 0) return { references: [], applied: [], missing: [], skipped: [] }
 
-  // 1. Index client-provided references by normalized tag and all case/hyphen variants
+  // -------------------------------------------------------------
+  // TIER 1: Check local disk public/ref/ directory first
+  // -------------------------------------------------------------
+  const localRefMap = new Map<string, any>()
+  const tagsNeedingRemote: string[] = []
+
+  for (const tag of tags) {
+    const norm = normalizeTag(tag)
+    const found = findLocalRefFile(tag)
+    if (found) {
+      try {
+        const buf = readFileSync(found.filePath)
+        if (buf.byteLength > 0 && buf.byteLength <= MAX_REFERENCE_BYTES) {
+          const rec = {
+            tag: norm ?? tag,
+            url: `/ref/${found.fileName}`,
+            dataUrl: `data:${found.mimeType};base64,${buf.toString('base64')}`,
+            label: found.fileName,
+            mimeType: found.mimeType,
+            size: buf.byteLength,
+            provider: 'local-ref',
+          }
+          const registerLocal = (k?: string | null) => {
+            if (!k) return
+            localRefMap.set(k, rec)
+            localRefMap.set(k.toUpperCase(), rec)
+            localRefMap.set(k.toLowerCase(), rec)
+            localRefMap.set(k.replace(/-/g, '_'), rec)
+            localRefMap.set(k.replace(/_/g, '-'), rec)
+          }
+          registerLocal(tag)
+          registerLocal(norm)
+          continue
+        }
+      } catch (err) {
+        console.warn(`Failed to read local ref file ${found.filePath}:`, err)
+      }
+    }
+    // Tag was not in public/ref/, proceed to Tier 2 (Bunny/Convex)
+    tagsNeedingRemote.push(tag)
+  }
+
+  // -------------------------------------------------------------
+  // TIER 2: Check Bunny CDN / Convex & clientReferences (strictly isolated to projectId)
+  // -------------------------------------------------------------
   const clientRefMap = new Map<string, ClientReferenceItem>()
   for (const cr of options.clientReferences ?? []) {
     if (cr && (cr.url || cr.dataUrl)) {
@@ -87,15 +209,14 @@ export async function resolveReferences(
     }
   }
 
-  // 2. Query Convex for references
   const convexUrl = options.convexUrl ?? process.env.NEXT_PUBLIC_CONVEX_URL
   const foundMap = new Map<string, any>()
 
-  if (convexUrl) {
+  if (convexUrl && tagsNeedingRemote.length > 0) {
     try {
       const client = new ConvexHttpClient(convexUrl)
       const convexFound = await client.query(api.references.getByTags, {
-        tags,
+        tags: tagsNeedingRemote,
         projectId: options.projectId,
       })
       for (const rec of convexFound ?? []) {
@@ -122,17 +243,32 @@ export async function resolveReferences(
       }
     } catch (convexErr) {
       console.warn('Convex reference query notice:', convexErr)
-      // If no client references are available at all, surface error
-      if (!options.clientReferences || options.clientReferences.length === 0) {
+      // If no local or client references are available at all, surface error
+      if (localRefMap.size === 0 && (!options.clientReferences || options.clientReferences.length === 0)) {
         throw convexErr
       }
     }
   }
 
-  // 3. Synthesize candidate records for planning (Convex first, then client-provided project media)
+  // -------------------------------------------------------------
+  // Synthesize candidate records: Tier 1 (local ref) -> Tier 2 (Convex / Bunny / Client)
+  // -------------------------------------------------------------
   const candidateRecords: any[] = []
   for (const tag of tags) {
     const norm = normalizeTag(tag)
+    // Tier 1 check: local public/ref
+    const localRec =
+      (norm ? localRefMap.get(norm) : undefined) ??
+      localRefMap.get(tag) ??
+      localRefMap.get(tag.toUpperCase()) ??
+      localRefMap.get(tag.toLowerCase())
+
+    if (localRec) {
+      candidateRecords.push(localRec)
+      continue
+    }
+
+    // Tier 2 check: Convex & clientReferences
     const rec =
       (norm ? foundMap.get(norm) : undefined) ??
       foundMap.get(tag) ??
@@ -153,7 +289,7 @@ export async function resolveReferences(
       candidateRecords.push({
         ...rec,
         tag: norm ?? rec.tag,
-        size: rec.size || 1024 * 500, // 500KB default if missing
+        size: rec.size || 1024 * 500,
       })
     } else if (cr) {
       candidateRecords.push({
@@ -166,6 +302,9 @@ export async function resolveReferences(
     }
   }
 
+  // -------------------------------------------------------------
+  // TIER 3: planReferences automatically marks unfindable tags as missing
+  // -------------------------------------------------------------
   const plan = planReferences(tags, candidateRecords, options.limit, options.byteBudget)
   const convexOrigin = convexUrl ? new URL(convexUrl).origin : null
 
@@ -199,15 +338,17 @@ export async function resolveReferences(
             if (match) mimeType = match[1]
           }
         }
-        // Case B: Local public file path (/uploads/... or /generated/...)
+        // Case B: Local public file path (/ref/..., /uploads/..., or /generated/...)
         else if (
           typeof rawUrl === 'string' &&
-          (rawUrl.includes('/uploads/') || rawUrl.includes('/generated/'))
+          (rawUrl.includes('/ref/') || rawUrl.includes('/uploads/') || rawUrl.includes('/generated/'))
         ) {
           let cleanPath = rawUrl
+          const rIdx = cleanPath.indexOf('/ref/')
           const uIdx = cleanPath.indexOf('/uploads/')
           const gIdx = cleanPath.indexOf('/generated/')
-          if (uIdx !== -1) cleanPath = cleanPath.slice(uIdx)
+          if (rIdx !== -1) cleanPath = cleanPath.slice(rIdx)
+          else if (uIdx !== -1) cleanPath = cleanPath.slice(uIdx)
           else if (gIdx !== -1) cleanPath = cleanPath.slice(gIdx)
 
           const filePath = path.resolve(PUBLIC_DIR, cleanPath.replace(/^\//, ''))
