@@ -224,7 +224,7 @@ export function ReferenceLibraryPanel({
                     @{reference.tag}
                   </div>
                   <div className={cn('truncate text-[9px]', p.muted)}>
-                    {reference.label ? `${reference.label} · ` : ''}
+                    {reference.label ? <span className="text-amber-500/90 font-medium">{reference.label} · </span> : ''}
                     {reference.provider.toUpperCase()} · {formatBytes(reference.size)}
                     {active ? ' · IN SCRIPT' : ''}
                   </div>
@@ -380,28 +380,62 @@ export function ReferenceTagList({
   label,
   tags,
   tone = 'default',
+  referencesByTag,
+  onPreviewImage,
 }: {
   theme: StudioTheme
   label: string
   tags?: string[]
   tone?: 'default' | 'warning'
+  referencesByTag?: Map<string, ReferenceItem>
+  onPreviewImage?: (url: string, tag: string) => void
 }) {
   if (!tags || tags.length === 0) return null
   const p = palette(theme)
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-1 font-mono text-[9px]">
-      <span className={cn('font-bold uppercase', tone === 'warning' ? 'text-amber-500' : p.muted)}>{label}</span>
-      {tags.map((tag) => (
-        <span
-          key={tag}
-          className={cn(
-            'rounded border px-1.5 py-0.5 font-bold',
-            tone === 'warning' ? 'border-amber-500/40 text-amber-500' : 'border-[#D97706]/40 text-[#D97706]'
-          )}
-        >
-          @{tag}
-        </span>
-      ))}
+    <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[9px]">
+      <span className={cn('font-bold uppercase tracking-wider', tone === 'warning' ? 'text-amber-500' : p.muted)}>{label}</span>
+      {tags.map((tag) => {
+        const clean = tag.replace(/^@/, '')
+        const ref = referencesByTag
+          ? referencesByTag.get(clean) ||
+            referencesByTag.get(clean.toUpperCase()) ||
+            referencesByTag.get(clean.toLowerCase()) ||
+            referencesByTag.get(clean.replace(/-/g, '_')) ||
+            referencesByTag.get(clean.replace(/-/g, '_').toUpperCase()) ||
+            referencesByTag.get(clean.replace(/_/g, '-')) ||
+            referencesByTag.get(clean.replace(/_/g, '-').toUpperCase())
+          : undefined
+        const mediaUrl = ref?.url || (ref as any)?.dataUrl
+
+        return (
+          <span
+            key={tag}
+            onClick={() => {
+              if (mediaUrl && onPreviewImage) {
+                onPreviewImage(mediaUrl, tag)
+              }
+            }}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-bold transition-all select-none',
+              mediaUrl && onPreviewImage ? 'cursor-pointer hover:scale-105 shadow-2xs' : '',
+              tone === 'warning'
+                ? 'border-amber-500/40 text-amber-500 bg-amber-500/10'
+                : 'border-[#D97706]/40 text-[#D97706] bg-[#D97706]/10'
+            )}
+            title={mediaUrl ? `Click to preview @${tag} full size` : `@${tag}`}
+          >
+            {mediaUrl ? (
+              <img
+                src={mediaUrl}
+                alt={tag}
+                className="size-3.5 rounded object-cover border border-amber-400/50 shrink-0"
+              />
+            ) : null}
+            <span>@{tag}</span>
+          </span>
+        )
+      })}
     </div>
   )
 }
@@ -521,6 +555,9 @@ export function ReferenceUploadDialog({
           formData.append('file', row.file)
           formData.append('mode', 'image')
           formData.append('chatId', 'references')
+          // This dialog owns the Convex write below (it knows the real projectId), so
+          // /api/upload must not also insert a reference row for the same file.
+          formData.append('skipReferenceSync', 'true')
 
           const upRes = await fetch('/api/upload', {
             method: 'POST',
@@ -704,17 +741,21 @@ export function ReferenceUploadDialog({
                           />
                         </div>
                         <div>
-                          <label htmlFor={labelInputId} className={cn('mb-0.5 block text-[9px] font-bold uppercase', p.muted)}>
-                            Label (optional)
+                          <label htmlFor={labelInputId} className={cn('mb-0.5 flex items-center justify-between text-[9px] font-bold uppercase', p.muted)}>
+                            <span>Description</span>
+                            <span className={cn(p.muted, 'font-normal')}>(optional)</span>
                           </label>
                           <input
                             id={labelInputId}
                             value={row.label}
                             disabled={locked}
-                            maxLength={120}
-                            placeholder="e.g. Emperor, full body"
+                            maxLength={500}
+                            placeholder="e.g. Young warrior in gold armor (optional)"
                             onChange={(e) => updateRow(row.id, { label: e.target.value })}
-                            className={cn('w-full rounded-md border px-2 py-1 text-[11px] outline-none focus:border-[#D97706] disabled:opacity-60', p.input)}
+                            className={cn(
+                              'w-full rounded-md border px-2 py-1 text-[11px] outline-none focus:border-[#D97706] disabled:opacity-60',
+                              p.input
+                            )}
                           />
                         </div>
                       </div>
@@ -805,7 +846,7 @@ export function GeneratedImageTagDialog({
   useEffect(() => {
     if (!open) return
     setTag('')
-    setLabel(initialLabel?.slice(0, 120) ?? '')
+    setLabel(initialLabel?.slice(0, 500) ?? '')
     setError(null)
     setSaving(false)
     requestAnimationFrame(() => dialogRef.current?.focus())
@@ -900,18 +941,25 @@ export function GeneratedImageTagDialog({
           </div>
 
           <div>
-            <label htmlFor="generated-reference-label" className={cn('mb-1 block text-[10px] font-bold uppercase', p.muted)}>
-              Label (optional)
-            </label>
-            <input
+            <div className="mb-1 flex items-center justify-between">
+              <label htmlFor="generated-reference-label" className={cn('block text-[10px] font-bold uppercase', p.muted)}>
+                Description <span className={cn(p.muted, 'font-normal')}>(optional)</span>
+              </label>
+              <span className={cn('text-[9px]', p.muted, label.length >= 500 && 'text-amber-500 font-bold')}>{label.length}/500</span>
+            </div>
+            <textarea
               id="generated-reference-label"
               value={label}
               onChange={(event) => setLabel(event.target.value)}
               disabled={saving}
-              maxLength={120}
-              placeholder="e.g. Xerath full-body reference"
-              className={cn('w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[#D97706] disabled:opacity-60', p.input)}
+              rows={2}
+              maxLength={500}
+              placeholder="e.g. A futuristic robot with cyan glowing visor, battle-worn steel armor (optional)"
+              className={cn('w-full rounded-lg border px-3 py-2 text-xs outline-none focus:border-[#D97706] disabled:opacity-60 resize-none', p.input)}
             />
+            <p className={cn('mt-1 text-[9px] leading-tight', p.muted)}>
+              Optional visual feature description to help Gemini Omni anchor character appearance and style details.
+            </p>
           </div>
 
           {error && (

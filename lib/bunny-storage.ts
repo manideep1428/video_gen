@@ -91,12 +91,23 @@ export function bunnyPathFromPublicUrl(value: string, config = getBunnyStorageCo
   }
 }
 
-export function generatedImagePath(extension = 'png', now = new Date()): string {
+/**
+ * Storage prefix for model-generated media. Namespaced per project so a sync
+ * for project A never attributes project B's generations to itself.
+ * Falls back to the legacy shared prefix when no project is supplied.
+ */
+export function generatedPrefix(projectId?: string): string {
+  const clean = projectId?.trim()
+  if (!clean || !/^[A-Za-z0-9_-]{1,128}$/.test(clean)) return 'gemini/generated'
+  return `gemini/projects/${clean}/generated`
+}
+
+export function generatedImagePath(extension = 'png', now = new Date(), projectId?: string): string {
   const cleanExtension = extension.toLowerCase().replace(/[^a-z0-9]/g, '') || 'png'
   const year = now.getUTCFullYear()
   const month = String(now.getUTCMonth() + 1).padStart(2, '0')
   const day = String(now.getUTCDate()).padStart(2, '0')
-  return `gemini/generated/${year}/${month}/${day}/${Date.now()}-${randomUUID()}.${cleanExtension}`
+  return `${generatedPrefix(projectId)}/${year}/${month}/${day}/${Date.now()}-${randomUUID()}.${cleanExtension}`
 }
 
 export async function uploadToBunny(
@@ -128,10 +139,10 @@ export async function uploadToBunny(
 export async function uploadGeneratedImage(
   bytes: Uint8Array,
   contentType = 'image/png',
-  options: BunnyRequestOptions = {}
+  options: BunnyRequestOptions & { projectId?: string } = {}
 ) {
   const extension = contentType === 'image/jpeg' ? 'jpg' : contentType === 'image/webp' ? 'webp' : 'png'
-  return await uploadToBunny(bytes, generatedImagePath(extension), contentType, options)
+  return await uploadToBunny(bytes, generatedImagePath(extension, new Date(), options.projectId), contentType, options)
 }
 
 export async function deleteFromBunny(pathname: string, options: BunnyRequestOptions = {}): Promise<void> {
@@ -170,24 +181,35 @@ export async function downloadFromBunny(
   }
 }
 
-export function generatedVideoPath(extension = 'mp4', now = new Date()): string {
+export function generatedVideoPath(extension = 'mp4', now = new Date(), projectId?: string): string {
   const cleanExtension = extension.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4'
   const year = now.getUTCFullYear()
   const month = String(now.getUTCMonth() + 1).padStart(2, '0')
   const day = String(now.getUTCDate()).padStart(2, '0')
-  return `gemini/generated/${year}/${month}/${day}/${Date.now()}-${randomUUID()}.${cleanExtension}`
+  return `${generatedPrefix(projectId)}/${year}/${month}/${day}/${Date.now()}-${randomUUID()}.${cleanExtension}`
 }
 
 export async function uploadGeneratedVideo(
   bytes: Uint8Array,
   contentType = 'video/mp4',
-  options: BunnyRequestOptions = {}
+  options: BunnyRequestOptions & { projectId?: string } = {}
 ) {
   const extension = contentType.includes('webm') ? 'webm' : contentType.includes('quicktime') ? 'mov' : 'mp4'
-  return await uploadToBunny(bytes, generatedVideoPath(extension), contentType, options)
+  return await uploadToBunny(bytes, generatedVideoPath(extension, new Date(), options.projectId), contentType, options)
 }
 
-export function uploadedFilePath(fileName: string, now = new Date()): string {
+/**
+ * Storage prefix for user uploads. Files are namespaced per project so a sync
+ * for project A can never attribute project B's uploads to itself.
+ * Falls back to the legacy shared prefix when no project is supplied.
+ */
+export function uploadsPrefix(projectId?: string): string {
+  const clean = projectId?.trim()
+  if (!clean || !/^[A-Za-z0-9_-]{1,128}$/.test(clean)) return 'gemini/uploads'
+  return `gemini/projects/${clean}/uploads`
+}
+
+export function uploadedFilePath(fileName: string, now = new Date(), projectId?: string): string {
   const extMatch = fileName.match(/\.([a-zA-Z0-9]+)$/)
   const rawExt = extMatch ? extMatch[1].toLowerCase() : 'bin'
   const cleanExt = rawExt.replace(/[^a-z0-9]/g, '') || 'bin'
@@ -195,16 +217,16 @@ export function uploadedFilePath(fileName: string, now = new Date()): string {
   const year = now.getUTCFullYear()
   const month = String(now.getUTCMonth() + 1).padStart(2, '0')
   const day = String(now.getUTCDate()).padStart(2, '0')
-  return `gemini/uploads/${year}/${month}/${day}/${Date.now()}-${baseName}.${cleanExt}`
+  return `${uploadsPrefix(projectId)}/${year}/${month}/${day}/${Date.now()}-${baseName}.${cleanExt}`
 }
 
 export async function uploadUploadedFile(
   bytes: Uint8Array,
   fileName: string,
   contentType = 'application/octet-stream',
-  options: BunnyRequestOptions = {}
+  options: BunnyRequestOptions & { projectId?: string } = {}
 ) {
-  const targetPath = uploadedFilePath(fileName)
+  const targetPath = uploadedFilePath(fileName, new Date(), options.projectId)
   return await uploadToBunny(bytes, targetPath, contentType, options)
 }
 

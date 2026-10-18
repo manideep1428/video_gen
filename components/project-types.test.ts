@@ -6,7 +6,10 @@ import {
   addProjectMediaItems,
   deleteProjectMediaItem,
   updateProjectMediaItem,
+  loadSavedChatsFromStorage,
+  saveLocalChatSummary,
   type ProjectMediaItem,
+  type LocalSavedChat,
 } from './project-types'
 
 // Mock browser localStorage for bun test environment
@@ -214,5 +217,59 @@ describe('project-types media storage & asset persistence', () => {
     const loaded = loadProjectMediaFromStorage(projTarget)
     expect(loaded.some((m) => m.id === 'valid-gamma')).toBe(true)
     expect(loaded.some((m) => m.id === 'foreign-item')).toBe(false)
+  })
+
+  test('loadSavedChatsFromStorage returns only chats belonging to the specified project', () => {
+    const chatProjectA: LocalSavedChat = {
+      chatId: 'chat-proj-a-1',
+      title: 'Earth Reborn Script Scene 1',
+      modelId: 'gemini-3.1-flash-image',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messageCount: 5,
+      projectId: 'proj-earth-reborn',
+    }
+
+    const chatProjectB: LocalSavedChat = {
+      chatId: 'chat-proj-b-1',
+      title: 'Cyberpunk Drone Chase Scene',
+      modelId: 'gemini-omni-1.1-flash-preview',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messageCount: 3,
+      projectId: 'proj-cyberpunk',
+    }
+
+    saveLocalChatSummary(chatProjectA)
+    saveLocalChatSummary(chatProjectB)
+
+    // Load Project A chats only
+    const chatsA = loadSavedChatsFromStorage('proj-earth-reborn')
+    expect(chatsA.length).toBe(1)
+    expect(chatsA[0].chatId).toBe('chat-proj-a-1')
+    expect(chatsA[0].projectId).toBe('proj-earth-reborn')
+
+    // Load Project B chats only
+    const chatsB = loadSavedChatsFromStorage('proj-cyberpunk')
+    expect(chatsB.length).toBe(1)
+    expect(chatsB[0].chatId).toBe('chat-proj-b-1')
+    expect(chatsB[0].projectId).toBe('proj-cyberpunk')
+
+    // Unscoped legacy chat is normalized to default project and never appears in Project B
+    mockStorage['gemini_studio_saved_chats_v1'] = JSON.stringify([
+      {
+        chatId: 'legacy-chat-unscoped',
+        title: 'Old chat before scoping',
+        modelId: 'gemini-3.1-flash-image',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messageCount: 2,
+      },
+      chatProjectB,
+    ])
+
+    const reloadedB = loadSavedChatsFromStorage('proj-cyberpunk')
+    expect(reloadedB.some((c) => c.chatId === 'legacy-chat-unscoped')).toBe(false)
+    expect(reloadedB.some((c) => c.chatId === 'chat-proj-b-1')).toBe(true)
   })
 })

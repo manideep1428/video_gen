@@ -103,7 +103,7 @@ export async function POST(request: Request) {
     const body = await request.json()
     const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : undefined
     const tag = normalizeTag(typeof body.tag === 'string' ? body.tag : '')
-    const label = typeof body.label === 'string' ? body.label.trim().slice(0, 120) : undefined
+    const label = typeof body.label === 'string' ? body.label.trim().slice(0, 500) : undefined
     const sourceUrl = typeof body.sourceUrl === 'string' ? body.sourceUrl.trim() : ''
     if (!tag) return NextResponse.json({ error: 'Enter a valid @TAG using letters, numbers, hyphens or underscores.' }, { status: 400 })
     if (!sourceUrl) return NextResponse.json({ error: 'A generated image URL is required.' }, { status: 400 })
@@ -187,13 +187,23 @@ export async function DELETE(request: Request) {
     const reference = await client.query(api.references.getById, { id: id as never })
     if (!reference) return NextResponse.json({ error: 'Reference was not found.' }, { status: 404 })
 
-    // A tag pointing at generated media owns only metadata; the generated Bunny object stays
-    // available to the chat. Future source="upload" Bunny records own and delete their object.
-    if (reference.provider === 'bunny' && reference.source === 'upload' && reference.bunnyPath) {
-      await deleteFromBunny(reference.bunnyPath)
+    // Delete the underlying file in Bunny CDN if present
+    try {
+      const config = getBunnyStorageConfig()
+      let bunnyPath: string | null = reference.bunnyPath || null
+      const targetUrl = reference.url
+      if (!bunnyPath && targetUrl) {
+        bunnyPath = bunnyPathFromPublicUrl(targetUrl, config)
+      }
+      if (bunnyPath) {
+        await deleteFromBunny(bunnyPath, { config })
+      }
+    } catch (bunnyErr) {
+      console.warn('Bunny delete notice on reference delete:', bunnyErr)
     }
+
     await client.mutation(api.references.remove, { id: id as never })
-    return NextResponse.json({ success: true, tag: reference.tag, mediaRetained: reference.source === 'generated' })
+    return NextResponse.json({ success: true, tag: reference.tag })
   } catch (error) {
     console.error('Reference delete failed:', error)
     return NextResponse.json(

@@ -131,8 +131,7 @@ describe('bindOmniReferencePrompt', () => {
     expect(out.startsWith('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2]')).toBe(true)
     expect(out).toContain('Reference bindings: <IMAGE_REF_0> = XERATH_V1 (Emperor); <IMAGE_REF_1> = OFFICER_V1.')
     expect(out).toContain("XERATH_V1 <IMAGE_REF_0> faces OFFICER_V1 <IMAGE_REF_1>. OFFICER_V1 <IMAGE_REF_1>'s fist stays up.")
-    expect(out).toContain('@UNKNOWN_V1 waits.')
-    expect(out).toContain('should not be used as literal initial frames')
+    expect(out).toContain('identical to its reference')
   })
 
   test('numbers references after a primary start-frame image', () => {
@@ -165,6 +164,13 @@ describe('bindOmniReferencePrompt', () => {
     const out = bindOmniReferencePrompt('Morph the first into the second style.', [], 'image', '', 0, 2)
     expect(out.startsWith('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2]')).toBe(true)
     expect(out).toContain('Use Image1 through Image2 as visual and character references.')
+  })
+
+  test('correctly offsets token indices in prompt when direct images and tagged references are combined', () => {
+    const out = bindOmniReferencePrompt('@XERATH_V1 faces @OFFICER_V1.', refs, 'image', '', 0, 2)
+    expect(out.startsWith('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2 <IMAGE_REF_2>@Image3 <IMAGE_REF_3>@Image4]')).toBe(true)
+    expect(out).toContain('Reference bindings: <IMAGE_REF_2> = XERATH_V1 (Emperor); <IMAGE_REF_3> = OFFICER_V1.')
+    expect(out).toContain('XERATH_V1 <IMAGE_REF_2> faces OFFICER_V1 <IMAGE_REF_3>.')
   })
 
   test('declares first and last frame interpolation when task is interpolate or <LAST_FRAME> tag is used', () => {

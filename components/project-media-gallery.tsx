@@ -32,7 +32,7 @@ import {
   Layers,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { normalizeTag } from '@/lib/reference-tags'
+import { normalizeTag, tagFromFilename } from '@/lib/reference-tags'
 import type { ProjectMediaItem } from './project-types'
 import type { StudioTheme } from './reference-library'
 
@@ -108,6 +108,10 @@ export function ProjectMediaGallery({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [importDialogOpen, setImportDialogOpen] = useState(false)
   const [importQueue, setImportQueue] = useState<ImportItemState[]>([])
+
+  // Custom Delete Dialog state
+  const [deleteItemTarget, setDeleteItemTarget] = useState<ProjectMediaItem | null>(null)
+  const [deleteFolderTarget, setDeleteFolderTarget] = useState<string | null>(null)
   const [currentImportIndex, setCurrentImportIndex] = useState(0)
   const [batchCustomFolder, setBatchCustomFolder] = useState('')
   const [isUploading, setIsUploading] = useState(false)
@@ -159,8 +163,7 @@ export function ProjectMediaGallery({
     const newItems: ImportItemState[] = validFiles.map((file, idx) => {
       const preview = URL.createObjectURL(file)
       const baseName = file.name.replace(/\.[^/.]+$/, '')
-      const tagMatch = baseName.match(/([A-Za-z0-9][A-Za-z0-9_-]{0,63})/)
-      const suggestedTag = tagMatch ? (normalizeTag(tagMatch[1]) ?? tagMatch[1].toUpperCase()) : ''
+      const suggestedTag = tagFromFilename(file.name)
       return {
         id: `import-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         file,
@@ -241,6 +244,10 @@ export function ProjectMediaGallery({
           formData.append('file', item.file)
           formData.append('mode', isVideoUpload ? 'video' : 'image')
           formData.append('chatId', projectId || 'default')
+          formData.append('projectId', projectId || 'default')
+          // A tag on import registers the Convex reference once, server-side.
+          // Without a tag the upload stays gallery-only.
+          if (item.tag?.trim()) formData.append('tag', item.tag.trim())
 
           const res = await fetch('/api/upload', {
             method: 'POST',
@@ -566,11 +573,7 @@ export function ProjectMediaGallery({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation()
-                    if (confirm(`Delete empty folder "${folder}"?`)) {
-                      onDeleteFolder(folder)
-                      if (selectedFolder === folder) setSelectedFolder('all')
-                      onNotice(`Deleted folder "${folder}"`)
-                    }
+                    setDeleteFolderTarget(folder)
                   }}
                   className="pr-1.5 pl-0.5 opacity-40 hover:opacity-100 hover:text-red-400 transition-opacity cursor-pointer"
                   title={`Delete empty folder "${folder}"`}
@@ -1147,10 +1150,7 @@ export function ProjectMediaGallery({
                     <button
                       type="button"
                       onClick={() => {
-                        if (confirm(`Remove this ${kind} from project gallery?`)) {
-                          onDeleteMedia(item.id)
-                          onNotice(`Removed ${kind} from gallery`)
-                        }
+                        setDeleteItemTarget(item)
                       }}
                       className="p-1 rounded-md text-stone-400 hover:text-red-400 hover:bg-red-500/10 transition-colors ml-auto"
                       title="Delete from gallery"
@@ -1300,7 +1300,7 @@ export function ProjectMediaGallery({
                         className={cn(
                           'relative group shrink-0 size-14 rounded-lg overflow-hidden border-2 cursor-pointer transition-all',
                           isCurrent
-                            ? 'border-amber-500 ring-2 ring-amber-500/30'
+                            ? 'border-amber-500 bg-amber-500/10'
                             : isDark
                               ? 'border-white/15 opacity-70 hover:opacity-100 hover:border-white/30'
                               : 'border-black/15 opacity-70 hover:opacity-100 hover:border-black/30'
@@ -1606,6 +1606,166 @@ export function ProjectMediaGallery({
                   )}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Delete Item Confirmation Dialog */}
+      {deleteItemTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs animate-in fade-in duration-150"
+          onClick={() => setDeleteItemTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={cn(
+              'w-full max-w-md rounded-2xl border p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-150 flex flex-col gap-4 font-sans',
+              isDark ? 'border-white/10 bg-[#16161D] text-white' : 'border-black/10 bg-white text-stone-900'
+            )}
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="size-11 rounded-xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-500 shrink-0">
+                <Trash2 className="size-5" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 className="font-bold text-base tracking-tight leading-snug">
+                  Delete {kind === 'image' ? 'Image' : 'Video'}
+                </h3>
+                <p className="text-xs text-stone-400 mt-1 leading-relaxed">
+                  Are you sure you want to permanently delete this {kind}? It will be removed from your project storage and Bunny CDN.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteItemTarget(null)}
+                className="p-1 text-stone-400 hover:text-white rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            {deleteItemTarget.url && (
+              <div
+                className={cn(
+                  'flex items-center gap-3 p-3 rounded-xl border',
+                  isDark ? 'border-white/10 bg-black/40' : 'border-black/10 bg-stone-50'
+                )}
+              >
+                <div className="size-12 rounded-lg overflow-hidden bg-black shrink-0 border border-inherit">
+                  {kind === 'video' ? (
+                    <video src={deleteItemTarget.url} className="size-full object-cover" muted />
+                  ) : (
+                    <img src={deleteItemTarget.url} alt="" className="size-full object-cover" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="font-bold text-xs truncate">{deleteItemTarget.name || 'Untitled'}</div>
+                  <div className="flex items-center gap-2 mt-1">
+                    {deleteItemTarget.tag && (
+                      <span className="font-mono text-[10px] font-bold text-amber-400 bg-amber-500/15 px-1.5 py-0.5 rounded border border-amber-500/30">
+                        @{deleteItemTarget.tag}
+                      </span>
+                    )}
+                    {deleteItemTarget.folder && (
+                      <span className="text-[10px] font-mono text-stone-400">
+                        📁 {deleteItemTarget.folder}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-inherit">
+              <button
+                type="button"
+                onClick={() => setDeleteItemTarget(null)}
+                className={cn(
+                  'px-4 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer',
+                  isDark ? 'border-white/10 hover:bg-white/5 text-stone-300' : 'border-black/10 hover:bg-black/5 text-stone-700'
+                )}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={() => {
+                  onDeleteMedia(deleteItemTarget.id)
+                  onNotice(`Deleted ${kind}`)
+                  setDeleteItemTarget(null)
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-500 text-white transition-all flex items-center gap-1.5 shadow-md shadow-red-950/40 cursor-pointer"
+              >
+                <Trash2 className="size-3.5" />
+                <span>Delete Permanently</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Folder Confirmation Dialog */}
+      {deleteFolderTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs animate-in fade-in duration-150"
+          onClick={() => setDeleteFolderTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={cn(
+              'w-full max-w-md rounded-2xl border p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-150 flex flex-col gap-4 font-sans',
+              isDark ? 'border-white/10 bg-[#16161D] text-white' : 'border-black/10 bg-white text-stone-900'
+            )}
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="size-11 rounded-xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-500 shrink-0">
+                <Trash2 className="size-5" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 className="font-bold text-base tracking-tight leading-snug">
+                  Delete Folder
+                </h3>
+                <p className="text-xs text-stone-400 mt-1 leading-relaxed">
+                  Are you sure you want to delete the folder "{deleteFolderTarget}"?
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteFolderTarget(null)}
+                className="p-1 text-stone-400 hover:text-white rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-inherit">
+              <button
+                type="button"
+                onClick={() => setDeleteFolderTarget(null)}
+                className={cn(
+                  'px-4 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer',
+                  isDark ? 'border-white/10 hover:bg-white/5 text-stone-300' : 'border-black/10 hover:bg-black/5 text-stone-700'
+                )}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={() => {
+                  if (onDeleteFolder) {
+                    onDeleteFolder(deleteFolderTarget)
+                    if (selectedFolder === deleteFolderTarget) setSelectedFolder('all')
+                    onNotice(`Deleted folder "${deleteFolderTarget}"`)
+                  }
+                  setDeleteFolderTarget(null)
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-500 text-white transition-all flex items-center gap-1.5 shadow-md shadow-red-950/40 cursor-pointer"
+              >
+                <Trash2 className="size-3.5" />
+                <span>Delete Folder</span>
+              </button>
             </div>
           </div>
         </div>

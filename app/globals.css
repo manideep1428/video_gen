@@ -32,7 +32,7 @@
   --destructive: #EF4444;
   --border: rgba(10, 10, 10, 0.12);
   --input: rgba(10, 10, 10, 0.08);
-  --ring: #D97706;
+  --ring: transparent;
   --radius: 8px;
 }
 
@@ -55,14 +55,14 @@
   --destructive: #EF4444;
   --border: rgba(244, 240, 233, 0.12);
   --input: rgba(244, 240, 233, 0.1);
-  --ring: #D97706;
+  --ring: transparent;
   --radius: 8px;
 }
 
 @layer base {
   * {
     border-color: var(--border);
-    outline-color: #D97706;
+    outline-color: transparent;
   }
   body {
     background-color: var(--background);
@@ -101,57 +101,39 @@
   border-left: 1px solid var(--border);
 }
 
-/* Adaptive Editorial Grid Lines */
+/* Zero-Glow & Clean Flat Background Rules: Remove all glowing effects, shadows, halos, and background grids across all pages */
+*, *::before, *::after {
+  text-shadow: none !important;
+}
+
+.drop-shadow,
+.drop-shadow-sm,
+.drop-shadow-md,
+.drop-shadow-lg,
+.drop-shadow-xl,
+.drop-shadow-2xl {
+  filter: none !important;
+}
+
+/* Eliminate all glowing box-shadows, halos, and colored shadows across all pages */
+.shadow-2xl,
+.shadow-xl,
+.shadow-lg,
+.shadow-md,
+.shadow-sm,
+.shadow-xs,
+.shadow,
+[class*="shadow-"] {
+  box-shadow: none !important;
+}
+
+/* Remove all background grid lines and background glow patterns */
 .editorial-grid {
-  background-image: 
-    linear-gradient(to right, rgba(244, 240, 233, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(244, 240, 233, 0.04) 1px, transparent 1px);
-  background-size: 32px 32px;
+  background-image: none !important;
 }
 
 :root:not(.dark) .editorial-grid {
-  background-image: 
-    linear-gradient(to right, rgba(10, 10, 10, 0.05) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(10, 10, 10, 0.05) 1px, transparent 1px);
-  background-size: 32px 32px;
-}
-
-/* Subtle Shimmer */
-@keyframes editorial-shimmer-dark {
-  100% {
-    transform: translateX(100%);
-  }
-}
-
-.editorial-shimmer {
-  position: relative;
-  overflow: hidden;
-}
-
-.editorial-shimmer::after {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  transform: translateX(-100%);
-  background-image: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0) 0%,
-    rgba(255, 255, 255, 0.06) 50%,
-    rgba(255, 255, 255, 0) 100%
-  );
-  animation: editorial-shimmer-dark 2s infinite;
-  content: '';
-}
-
-:root:not(.dark) .editorial-shimmer::after {
-  background-image: linear-gradient(
-    90deg,
-    rgba(0, 0, 0, 0) 0%,
-    rgba(0, 0, 0, 0.05) 50%,
-    rgba(0, 0, 0, 0) 100%
-  );
+  background-image: none !important;
 }
 
 /* Adaptive scrollbars */
@@ -169,4 +151,5 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #D97706;
 }
+
 

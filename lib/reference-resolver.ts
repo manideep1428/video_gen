@@ -3,7 +3,7 @@ import { api } from '@/convex/_generated/api'
 import { bunnyPathFromPublicUrl, getBunnyStorageConfig } from '@/lib/bunny-storage'
 import { MAX_REFERENCE_BYTES, planReferences, normalizeTag } from '@/lib/reference-tags'
 import path from 'path'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 
 export type ClientReferenceItem = {
   tag: string
@@ -39,47 +39,112 @@ const MAX_CACHE_SIZE = 100
 
 const REF_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']
 
-export function findLocalRefFile(tag: string): { filePath: string; mimeType: string; fileName: string } | null {
-  if (!existsSync(REF_DIR)) return null
-  const clean = tag.replace(/^@/, '').trim()
-  if (!clean) return null
+const MIME_TO_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/svg+xml': 'svg',
+}
 
+const EXT_TO_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+}
+
+const PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+
+/**
+ * Project-scoped reference disk cache: public/ref/<projectId>/.
+ * Falls back to flat public/ref/ when no project is supplied.
+ */
+export function projectRefDir(projectId?: string): string {
+  const clean = projectId?.trim()
+  if (clean && PROJECT_ID_PATTERN.test(clean)) {
+    return path.resolve(PUBLIC_DIR, 'ref', clean)
+  }
+  return REF_DIR
+}
+
+function mimeForExt(ext: string): string {
+  return EXT_TO_MIME[ext] ?? 'image/jpeg'
+}
+
+function extForMime(mimeType: string): string {
+  return MIME_TO_EXT[mimeType] ?? 'png'
+}
+
+/** Case/hyphen/underscore filename candidates for a tag, matching the old lookup. */
+function tagFilenameCandidates(tag: string): string[] {
+  const clean = tag.replace(/^@/, '').trim()
+  if (!clean) return []
   const norm = normalizeTag(clean)
-  const candidates = new Set<string>()
-  candidates.add(clean)
-  candidates.add(clean.toLowerCase())
-  candidates.add(clean.toUpperCase())
-  candidates.add(clean.replace(/-/g, '_'))
-  candidates.add(clean.replace(/_/g, '-'))
-  candidates.add(clean.replace(/-/g, '_').toLowerCase())
-  candidates.add(clean.replace(/-/g, '_').toUpperCase())
-  candidates.add(clean.replace(/_/g, '-').toLowerCase())
-  candidates.add(clean.replace(/_/g, '-').toUpperCase())
+  const out = new Set<string>()
+  const push = (v: string) => {
+    if (v) out.add(v)
+  }
+  push(clean)
+  push(clean.toLowerCase())
+  push(clean.toUpperCase())
+  push(clean.replace(/-/g, '_'))
+  push(clean.replace(/_/g, '-'))
+  push(clean.replace(/-/g, '_').toLowerCase())
+  push(clean.replace(/-/g, '_').toUpperCase())
+  push(clean.replace(/_/g, '-').toLowerCase())
+  push(clean.replace(/_/g, '-').toUpperCase())
   const compact = clean.replace(/[-_]/g, '')
   if (compact) {
-    candidates.add(compact)
-    candidates.add(compact.toLowerCase())
-    candidates.add(compact.toUpperCase())
+    push(compact)
+    push(compact.toLowerCase())
+    push(compact.toUpperCase())
   }
   if (norm) {
-    candidates.add(norm)
-    candidates.add(norm.toLowerCase())
-    candidates.add(norm.toUpperCase())
-    candidates.add(norm.replace(/_/g, '-'))
-    candidates.add(norm.replace(/_/g, '-').toLowerCase())
+    push(norm)
+    push(norm.toLowerCase())
+    push(norm.toUpperCase())
+    push(norm.replace(/_/g, '-'))
+    push(norm.replace(/_/g, '-').toLowerCase())
   }
+  return Array.from(out)
+}
 
+export type LocalCacheHit = {
+  filePath: string
+  mimeType: string
+  fileName: string
+  /** bunnyPath recorded in the sidecar when this file was cached from Bunny. */
+  bunnyPath?: string
+  isProjectScoped: boolean
+}
+
+function readSidecarBunnyPath(sidecarPath: string): string | undefined {
+  try {
+    if (!existsSync(sidecarPath)) return undefined
+    const parsed = JSON.parse(readFileSync(sidecarPath, 'utf8'))
+    return typeof parsed?.bunnyPath === 'string' ? parsed.bunnyPath : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function scanRefDir(dir: string, candidates: string[], isProjectScoped: boolean): LocalCacheHit | null {
+  if (!existsSync(dir)) return null
   // 1. Direct path existence checks
   for (const cand of candidates) {
     for (const ext of REF_EXTENSIONS) {
-      const p = path.join(REF_DIR, `${cand}${ext}`)
+      const p = path.join(dir, `${cand}${ext}`)
       if (existsSync(p)) {
-        const mimeType = ext === '.png' ? 'image/png'
-          : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
-          : ext === '.webp' ? 'image/webp'
-          : ext === '.gif' ? 'image/gif'
-          : 'image/svg+xml'
-        return { filePath: p, mimeType, fileName: `${cand}${ext}` }
+        return {
+          filePath: p,
+          mimeType: mimeForExt(ext),
+          fileName: `${cand}${ext}`,
+          bunnyPath: readSidecarBunnyPath(path.join(dir, `${cand}.json`)),
+          isProjectScoped,
+        }
       }
     }
   }
@@ -87,7 +152,7 @@ export function findLocalRefFile(tag: string): { filePath: string; mimeType: str
   // 2. Directory scan fallback (case-insensitive filename search)
   try {
     const { readdirSync } = require('fs')
-    const files: string[] = readdirSync(REF_DIR)
+    const files: string[] = readdirSync(dir)
     for (const file of files) {
       const ext = path.extname(file).toLowerCase()
       if (!REF_EXTENSIONS.includes(ext)) continue
@@ -101,13 +166,13 @@ export function findLocalRefFile(tag: string): { filePath: string; mimeType: str
           baseNorm.toLowerCase() === cand.toLowerCase() ||
           (baseCompact && baseCompact === cand.replace(/[-_]/g, '').toLowerCase())
         ) {
-          const filePath = path.join(REF_DIR, file)
-          const mimeType = ext === '.png' ? 'image/png'
-            : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
-            : ext === '.webp' ? 'image/webp'
-            : ext === '.gif' ? 'image/gif'
-            : 'image/svg+xml'
-          return { filePath, mimeType, fileName: file }
+          return {
+            filePath: path.join(dir, file),
+            mimeType: mimeForExt(ext),
+            fileName: file,
+            bunnyPath: readSidecarBunnyPath(path.join(dir, `${base.replace(/^@/, '')}.json`)),
+            isProjectScoped,
+          }
         }
       }
     }
@@ -118,11 +183,77 @@ export function findLocalRefFile(tag: string): { filePath: string; mimeType: str
   return null
 }
 
+export function findLocalRefFile(
+  tag: string,
+  projectId?: string
+): { filePath: string; mimeType: string; fileName: string } | null {
+  const hit = findLocalCachedRef(tag, projectId)
+  return hit ? { filePath: hit.filePath, mimeType: hit.mimeType, fileName: hit.fileName } : null
+}
+
+/**
+ * Find a reference image on local disk for a tag.
+ * Searches public/ref/<projectId>/ first, then the flat public/ref/ fallback.
+ */
+export function findLocalCachedRef(tag: string, projectId?: string): LocalCacheHit | null {
+  const candidates = tagFilenameCandidates(tag)
+  if (candidates.length === 0) return null
+  const scoped = projectRefDir(projectId)
+  const scopedIsFlat = scoped === REF_DIR
+  const hit = scanRefDir(scoped, candidates, !scopedIsFlat)
+  if (hit || scopedIsFlat) return hit
+  return scanRefDir(REF_DIR, candidates, false)
+}
+
+/**
+ * Write-through cache: persist Bunny-downloaded bytes to
+ * public/ref/<projectId>/<TAG>.<ext> with a sidecar recording the source
+ * object, so the next request is a local disk read. Failures are non-fatal
+ * (the current request still uses the in-memory bytes).
+ */
+export function cacheReferenceToDisk(
+  tag: string,
+  projectId: string | undefined,
+  bytes: Uint8Array,
+  mimeType: string,
+  bunnyPath: string | undefined,
+  externalUrl: string | undefined
+): string | null {
+  const norm = normalizeTag(tag)
+  if (!norm) return null
+  if (!bytes || bytes.byteLength === 0 || bytes.byteLength > MAX_REFERENCE_BYTES) return null
+  const cleanProject = projectId?.trim()
+  if (!cleanProject || !PROJECT_ID_PATTERN.test(cleanProject)) return null
+  try {
+    const dir = projectRefDir(cleanProject)
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    const ext = extForMime(mimeType)
+    writeFileSync(path.join(dir, `${norm}.${ext}`), bytes)
+    writeFileSync(
+      path.join(dir, `${norm}.json`),
+      JSON.stringify({
+        bunnyPath: bunnyPath ?? null,
+        externalUrl: externalUrl ?? null,
+        mimeType,
+        size: bytes.byteLength,
+        savedAt: Date.now(),
+      })
+    )
+    return path.join(dir, `${norm}.${ext}`)
+  } catch (err) {
+    console.warn(`Failed to cache reference @${norm} locally:`, err)
+    return null
+  }
+}
+
 /**
  * Resolve @TAGs to reference images with 3-tier hierarchy:
- * Tier 1: Local public/ref/ directory (matching @TAG image files on local disk)
- * Tier 2: Bunny CDN / Convex stored references (strictly isolated per project)
- * Tier 3: If not found in Tier 1 or Tier 2, report tag as missing so chat can ask for it
+ * Tier 1: Local public/ref/<projectId>/ directory (cached images for this project,
+ *         falling back to the flat public/ref/)
+ * Tier 2: Bunny CDN / Convex stored references (strictly isolated per project).
+ *         On a Bunny hit the bytes are written through to the project cache for
+ *         later, and a stale cache (re-uploaded tag) is refreshed automatically.
+ * Tier 3: If not found in Tier 1 or Tier 2, report tag as missing (the UI asks to upload)
  */
 export async function resolveReferences(
   tags: string[],
@@ -137,21 +268,27 @@ export async function resolveReferences(
   if (tags.length === 0) return { references: [], applied: [], missing: [], skipped: [] }
 
   // -------------------------------------------------------------
-  // TIER 1: Check local disk public/ref/ directory first
+  // TIER 1: Check local disk public/ref/<projectId>/ directory first.
+  // Project-scoped so another project's cached file can never satisfy this
+  // project's prompt.
   // -------------------------------------------------------------
   const localRefMap = new Map<string, any>()
   const tagsNeedingRemote: string[] = []
 
   for (const tag of tags) {
     const norm = normalizeTag(tag)
-    const found = findLocalRefFile(tag)
+    const found = findLocalCachedRef(tag, options.projectId)
     if (found) {
       try {
         const buf = readFileSync(found.filePath)
         if (buf.byteLength > 0 && buf.byteLength <= MAX_REFERENCE_BYTES) {
           const rec = {
             tag: norm ?? tag,
-            url: `/ref/${found.fileName}`,
+            // Keep the URL in sync with the physical file so the byte loader's
+            // Case B path still resolves it on disk (project dir or flat).
+            url: found.isProjectScoped
+              ? `/ref/${options.projectId?.trim()}/${found.fileName}`
+              : `/ref/${found.fileName}`,
             dataUrl: `data:${found.mimeType};base64,${buf.toString('base64')}`,
             label: found.fileName,
             mimeType: found.mimeType,
@@ -287,8 +424,12 @@ export async function resolveReferences(
 
     if (rec) {
       candidateRecords.push({
-        ...rec,
         tag: norm ?? rec.tag,
+        url: rec.url,
+        label: rec.label,
+        mimeType: rec.mimeType,
+        provider: rec.provider,
+        bunnyPath: rec.bunnyPath,
         size: rec.size || 1024 * 500,
       })
     } else if (cr) {
@@ -380,6 +521,18 @@ export async function resolveReferences(
               const bytes = Buffer.from(await response.arrayBuffer())
               if (bytes.length <= MAX_REFERENCE_BYTES) {
                 base64Data = bytes.toString('base64')
+                // Write-through cache: keep the downloaded image on disk for
+                // later, so the next prompt for this project is a Tier-1 read.
+                if (record.provider === 'bunny' && options.projectId) {
+                  cacheReferenceToDisk(
+                    record.tag,
+                    options.projectId,
+                    new Uint8Array(bytes),
+                    mimeType,
+                    record.bunnyPath ?? undefined,
+                    rawUrl
+                  )
+                }
               }
             }
           }

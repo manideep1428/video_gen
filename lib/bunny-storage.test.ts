@@ -4,8 +4,14 @@ import {
   bunnyPublicUrl,
   deleteFromBunny,
   getBunnyStorageConfig,
+  generatedImagePath,
+  generatedPrefix,
+  generatedVideoPath,
   normalizeBunnyPath,
+  uploadedFilePath,
+  uploadsPrefix,
   uploadToBunny,
+  uploadUploadedFile,
   type BunnyStorageConfig,
 } from './bunny-storage'
 
@@ -125,6 +131,61 @@ describe('Bunny HTTP requests', () => {
     const fileRes = await uploadUploadedFile(new Uint8Array([4, 5, 6]), 'my test image.jpeg', 'image/jpeg', { config, fetchImpl })
     expect(fileRes.path).toMatch(/^gemini\/uploads\/\d{4}\/\d{2}\/\d{2}\/.+my_test_image\.jpeg$/)
     expect(fileRes.url).toContain('gemini/uploads')
+  })
+
+  test('namespaces upload and generated paths per project so projects never share media', () => {
+    const fixedNow = new Date('2026-10-15T12:00:00Z')
+
+    // Each project gets its own Bunny folder: a sync for one project cannot
+    // attribute another project's media to itself.
+    expect(uploadedFilePath('hero.png', fixedNow, 'proj-alpha')).toMatch(
+      /^gemini\/projects\/proj-alpha\/uploads\/2026\/10\/15\/\d+-hero\.png$/
+    )
+    expect(uploadedFilePath('hero.png', fixedNow, 'proj-beta')).toMatch(
+      /^gemini\/projects\/proj-beta\/uploads\/2026\/10\/15\/\d+-hero\.png$/
+    )
+
+    expect(generatedImagePath('png', fixedNow, 'proj-alpha')).toMatch(
+      /^gemini\/projects\/proj-alpha\/generated\/2026\/10\/15\/.+\.png$/
+    )
+    expect(generatedVideoPath('mp4', fixedNow, 'proj-beta')).toMatch(
+      /^gemini\/projects\/proj-beta\/generated\/2026\/10\/15\/.+\.mp4$/
+    )
+
+    // The two projects must never resolve to the same object path.
+    expect(uploadedFilePath('hero.png', fixedNow, 'proj-alpha')).not.toBe(
+      uploadedFilePath('hero.png', fixedNow, 'proj-beta')
+    )
+  })
+
+  test('falls back to the legacy shared prefix for missing or unsafe project ids', () => {
+    const fixedNow = new Date('2026-10-15T12:00:00Z')
+
+    for (const bad of [undefined, '', '   ', '../escape', 'a/b', 'bad id']) {
+      expect(uploadedFilePath('a.png', fixedNow, bad)).toMatch(/^gemini\/uploads\/2026\/10\/15\/\d+-a\.png$/)
+      expect(generatedImagePath('png', fixedNow, bad)).toMatch(/^gemini\/generated\/2026\/10\/15\/.+\.png$/)
+    }
+
+    expect(uploadsPrefix(undefined)).toBe('gemini/uploads')
+    expect(generatedPrefix(undefined)).toBe('gemini/generated')
+  })
+
+  test('uploads an uploaded file into its project namespace', async () => {
+    const calls: Array<{ input: string; init: RequestInit }> = []
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ input: String(input), init: init ?? {} })
+      return new Response('', { status: 201 })
+    }) as typeof fetch
+
+    const result = await uploadUploadedFile(new Uint8Array([1]), 'hero.png', 'image/png', {
+      config,
+      fetchImpl,
+      projectId: 'proj-alpha',
+    })
+
+    expect(calls[0].input).toMatch(/\/studio-zone\/gemini\/projects\/proj-alpha\/uploads\/2026\/\d{2}\/\d{2}\/\d+-hero\.png$/)
+    expect(result.path).toMatch(/^gemini\/projects\/proj-alpha\/uploads\//)
+    expect(result.url).toContain('gemini/projects/proj-alpha/uploads/')
   })
 
   test('lists bunny directory objects correctly', async () => {

@@ -186,17 +186,27 @@ export function bindOmniReferencePrompt(
     return prompt + suffix
   }
 
+  const isInterpolate =
+    task === 'interpolate' ||
+    prompt.includes('<LAST_FRAME>')
+
+  const baseOffset =
+    videoCount > 0 || (directImageCount > 1 && !isInterpolate)
+      ? directImageCount
+      : 0
+
   const indexByTag = new Map<string, number>()
   references.forEach((ref, index) => {
+    const tokenIndex = baseOffset + index
     const registerIndex = (k?: string | null) => {
       if (!k) return
-      indexByTag.set(k, index)
-      indexByTag.set(k.toUpperCase(), index)
-      indexByTag.set(k.toLowerCase(), index)
-      indexByTag.set(k.replace(/-/g, '_'), index)
-      indexByTag.set(k.replace(/_/g, '-'), index)
-      indexByTag.set(k.replace(/-/g, '_').toUpperCase(), index)
-      indexByTag.set(k.replace(/_/g, '-').toUpperCase(), index)
+      indexByTag.set(k, tokenIndex)
+      indexByTag.set(k.toUpperCase(), tokenIndex)
+      indexByTag.set(k.toLowerCase(), tokenIndex)
+      indexByTag.set(k.replace(/-/g, '_'), tokenIndex)
+      indexByTag.set(k.replace(/_/g, '-'), tokenIndex)
+      indexByTag.set(k.replace(/-/g, '_').toUpperCase(), tokenIndex)
+      indexByTag.set(k.replace(/_/g, '-').toUpperCase(), tokenIndex)
     }
     registerIndex(ref.tag)
     registerIndex(normalizeTag(ref.tag))
@@ -212,10 +222,6 @@ export function bindOmniReferencePrompt(
       indexByTag.get(body.replace(/-/g, '_').toUpperCase())
     return index === undefined ? whole : `${before}${body} <IMAGE_REF_${index}>`
   })
-
-  const isInterpolate =
-    task === 'interpolate' ||
-    bound.includes('<LAST_FRAME>')
 
   // 1. Sources Declaration
   let sourceDecl = ''
@@ -299,9 +305,8 @@ export function bindOmniReferencePrompt(
     }
     if (references.length > 0) {
       guidanceParts.push(
-        'Use the given reference image(s) to keep each tagged subject identical to its reference.'
+        'Use the given image(s) as references for video generation. The images should not be used as literal initial frames. Keep each tagged subject identical to its reference.'
       )
-      guidanceParts.push('The reference images should not be used as literal initial frames.')
     }
   }
 

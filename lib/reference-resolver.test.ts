@@ -1,7 +1,7 @@
 import { describe, expect, test, beforeAll } from 'bun:test'
-import { resolveReferences } from './reference-resolver'
+import { cacheReferenceToDisk, findLocalCachedRef, projectRefDir, resolveReferences } from './reference-resolver'
 import path from 'path'
-import { existsSync, mkdirSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 
 describe('resolveReferences with clientReferences and local project media', () => {
   const diskPath = path.resolve(process.cwd(), 'public', 'uploads', 'ref-1790927431998-h3gicm.jpeg')
@@ -214,5 +214,79 @@ describe('resolveReferences with clientReferences and local project media', () =
     expect(result.applied).toEqual([])
     expect(result.missing).toEqual(['PROJ_B_TAG'])
     expect(result.references.length).toBe(0)
+  })
+})
+
+describe('project-scoped reference disk cache', () => {
+  const projAlphaFile = path.join(projectRefDir('proj-alpha'), 'CACHE_HERO.png')
+  const projAlphaSidecar = path.join(projectRefDir('proj-alpha'), 'CACHE_HERO.json')
+  const projBeta = 'proj-beta'
+
+  test('caching a reference writes the image plus a sidecar recording the source object', () => {
+    const writtenPath = cacheReferenceToDisk(
+      'CACHE_HERO',
+      'proj-alpha',
+      new Uint8Array([137, 80, 78, 71]),
+      'image/png',
+      'gemini/projects/proj-alpha/references/CACHE_HERO.png',
+      'https://cdn.example.test/gemini/projects/proj-alpha/references/CACHE_HERO.png'
+    )
+
+    expect(writtenPath).toBe(projAlphaFile)
+    expect(existsSync(projAlphaFile)).toBe(true)
+
+    const sidecar = JSON.parse(readFileSync(projAlphaFile.replace(/\.png$/, '.json'), 'utf8'))
+    expect(sidecar.bunnyPath).toBe('gemini/projects/proj-alpha/references/CACHE_HERO.png')
+    expect(sidecar.externalUrl).toContain('proj-alpha')
+  })
+
+  test('lookup is scoped: one project cannot satisfy another project, but falls back to flat', () => {
+    // Alpha has the file.
+    const hitAlpha = findLocalCachedRef('CACHE_HERO', 'proj-alpha')
+    expect(hitAlpha?.filePath).toBe(projAlphaFile)
+    expect(hitAlpha?.isProjectScoped).toBe(true)
+    expect(hitAlpha?.bunnyPath).toBe('gemini/projects/proj-alpha/references/CACHE_HERO.png')
+
+    // Beta has nothing cached: falls back to flat public/ref (empty here) instead of
+    // wrongly borrowing alpha's file.
+    const hitBeta = findLocalCachedRef('CACHE_HERO', projBeta)
+    expect(hitBeta).toBeNull()
+  })
+
+  test('resolveReferences prefers the project cache as Tier 1 for its own project', async () => {
+    const result = await resolveReferences(['CACHE_HERO'], {
+      limit: 5,
+      byteBudget: 20 * 1024 * 1024,
+      convexUrl: undefined,
+      projectId: 'proj-alpha',
+      clientReferences: [],
+    })
+
+    expect(result.applied).toEqual(['CACHE_HERO'])
+    expect(result.missing).toEqual([])
+    expect(result.references.length).toBe(1)
+    expect(result.references[0].mimeType).toBe('image/png')
+  })
+
+  test('resolveReferences treats it as missing for a different project', async () => {
+    const result = await resolveReferences(['CACHE_HERO'], {
+      limit: 5,
+      byteBudget: 20 * 1024 * 1024,
+      convexUrl: undefined,
+      projectId: 'proj-beta',
+      clientReferences: [],
+    })
+
+    expect(result.applied).toEqual([])
+    expect(result.missing).toEqual(['CACHE_HERO'])
+  })
+
+  test('cleanup removes the test cache files', () => {
+    const { unlinkSync, rmdirSync, readdirSync } = require('fs')
+    if (existsSync(projAlphaFile)) unlinkSync(projAlphaFile)
+    if (existsSync(projAlphaSidecar)) unlinkSync(projAlphaSidecar)
+    const dir = projectRefDir('proj-alpha')
+    if (existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir)
+    expect(existsSync(projAlphaFile)).toBe(false)
   })
 })

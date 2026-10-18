@@ -3,7 +3,7 @@ import { writeFileSync, existsSync, mkdirSync, readFileSync } from 'fs'
 import path from 'path'
 import { NextResponse } from 'next/server'
 import { uploadGeneratedImage, uploadGeneratedVideo } from '@/lib/bunny-storage'
-import { extractLastFrameFromBase64Video } from '@/lib/video-frames'
+import { extractLastFrameFromBase64Video, extractFirstFrameFromBase64Video } from '@/lib/video-frames'
 import { resolveReferences, type ReferenceResolution } from '@/lib/reference-resolver'
 import {
   MAX_INLINE_REQUEST_BYTES,
@@ -99,7 +99,7 @@ const CURATED_VIDEOS = [
   'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
 ]
 
-async function persistGeneratedVideo(bytes: Buffer): Promise<{
+async function persistGeneratedVideo(bytes: Buffer, projectId?: string): Promise<{
   url: string
   provider: 'bunny' | 'local'
   bunnyPath?: string
@@ -117,7 +117,7 @@ async function persistGeneratedVideo(bytes: Buffer): Promise<{
   }
 
   try {
-    const uploaded = await uploadGeneratedVideo(new Uint8Array(bytes), 'video/mp4')
+    const uploaded = await uploadGeneratedVideo(new Uint8Array(bytes), 'video/mp4', { projectId })
     return { url: uploaded.url, provider: 'bunny', bunnyPath: uploaded.path }
   } catch (error) {
     console.error('Bunny generated-video upload failed; saved locally instead:', error)
@@ -130,10 +130,11 @@ async function persistGeneratedVideo(bytes: Buffer): Promise<{
 }
 
 async function extractOmniVideoMedia(
-  interaction: any
+  interaction: any,
+  projectId?: string
 ): Promise<{ url: string; provider: 'bunny' | 'local'; bunnyPath?: string } | undefined> {
   if (interaction?.output_video?.data) {
-    return await persistGeneratedVideo(Buffer.from(interaction.output_video.data, 'base64'))
+    return await persistGeneratedVideo(Buffer.from(interaction.output_video.data, 'base64'), projectId)
   }
   if (interaction?.output_video?.uri) {
     return { url: interaction.output_video.uri, provider: 'local' }
@@ -145,7 +146,7 @@ async function extractOmniVideoMedia(
         for (const part of step.content) {
           if (part.type === 'video') {
             if (part.data) {
-              return await persistGeneratedVideo(Buffer.from(part.data, 'base64'))
+              return await persistGeneratedVideo(Buffer.from(part.data, 'base64'), projectId)
             }
             if (part.uri) {
               return { url: part.uri, provider: 'local' }
@@ -179,6 +180,37 @@ function extractOmniText(interaction: any): string {
     }
   }
   return generatedText
+}
+
+/**
+ * Sanitizes prompt for image_to_video fallback when Google Omni rejects speech edits on video extend/edit.
+ * Strips extend/edit command prefixes that would otherwise confuse image_to_video task,
+ * and formats a clean visual continuation directive.
+ */
+function buildContinuationPrompt(
+  prompt: string,
+  mode: 'extend' | 'edit',
+  directives = ''
+): string {
+  let cleaned = prompt
+    // Strip default extend prefixes
+    .replace(/^Extend this video:\s*/i, '')
+    .replace(/^Extend this scene:\s*/i, '')
+    .replace(/^Continue the video:\s*/i, '')
+    .replace(/^Extend:\s*/i, '')
+    // Strip default edit prefixes
+    .replace(/^Keep everything else the same,\s*but\s*/i, '')
+    .replace(/^Edit this video:\s*/i, '')
+    .replace(/^Modify this video:\s*/i, '')
+    .trim()
+
+  if (mode === 'extend') {
+    const action = cleaned || 'continue the scene seamlessly with natural cinematic motion'
+    return `Continuing seamlessly from this final keyframe: ${action}${directives || ''}`
+  } else {
+    const action = cleaned || 'apply seamless cinematic visual enhancements while preserving scene motion'
+    return `Synthesize video starting from this keyframe with the following visual modification: ${action}${directives || ''}`
+  }
 }
 
 export async function POST(request: Request) {
@@ -535,7 +567,7 @@ export async function POST(request: Request) {
           const storedImages = await Promise.all(
             generatedImagesBase64.slice(0, 4).map(async (b64, idx) => {
               const imageBytes = Buffer.from(b64, 'base64')
-              const stored = await persistGeneratedImage(imageBytes)
+              const stored = await persistGeneratedImage(imageBytes, projectId)
               return {
                 url: stored.url,
                 size: imageBytes.byteLength,
@@ -657,7 +689,11 @@ export async function POST(request: Request) {
     // Strictly uses Gemini Omni Flash (`gemini-omni-1.1-flash`)
     // Supports 720p, 1080p, 360p, 4k, multi-turn editing & extensions
     // ==========================================
-    const omniAspectRatio = aspectRatio === '9:16' ? '9:16' : '16:9'
+    // Google GenAI Gemini Omni Flash native aspect ratio values are "16:9" (default landscape) and "9:16" (portrait).
+    // For all other aspect ratios (1:1, 4:3, 21:9, 3:2, 2:3, 4:5), map to the closest native container stream,
+    // and inject cinematic framing composition instructions into the prompt.
+    const omniAspectRatio: '16:9' | '9:16' =
+      aspectRatio === '9:16' || aspectRatio === '2:3' || aspectRatio === '4:5' ? '9:16' : '16:9'
 
     // Separate video inputs (up to 3 for Gemini Omni) and direct image attachments
     const videoAttachments = rawAttachments
@@ -692,11 +728,15 @@ export async function POST(request: Request) {
     // Reference images must strictly never be resolved or injected for video extension or edits
     const videoRefTags = isExtendOrEdit ? [] : referenceTags
 
-    // If extending or editing and no image is attached, auto-extract the last frame from the source video
-    // to guarantee an immediate, seamless fallback if Google rejects speech edits.
+    // If extending or editing and no image is attached, auto-extract the keyframe from the source video
+    // (last frame for extend, first/key frame for edit) to guarantee an immediate, seamless fallback if Google rejects speech edits.
     if (isExtendOrEdit && loadedImages.length === 0 && loadedVideos.length > 0) {
       try {
-        const frameBase64 = await extractLastFrameFromBase64Video(loadedVideos[0].data)
+        const frameBase64 =
+          videoTask === 'edit'
+            ? (await extractFirstFrameFromBase64Video(loadedVideos[0].data)) ||
+              (await extractLastFrameFromBase64Video(loadedVideos[0].data))
+            : await extractLastFrameFromBase64Video(loadedVideos[0].data)
         if (frameBase64) {
           loadedImages.push({
             data: frameBase64,
@@ -790,6 +830,9 @@ export async function POST(request: Request) {
       if (audioMood) {
         directives += `. Audio: ${audioMood}`
       }
+      if (aspectRatio && aspectRatio !== '16:9' && aspectRatio !== '9:16') {
+        directives += `. Composition: ${aspectRatio} aspect ratio framing`
+      }
       const promptWithSystem = buildPromptWithSystemRule(prompt, systemPrompt)
       const videoPromptText = isExtendOrEdit
         ? promptWithSystem + (directives || '')
@@ -854,6 +897,11 @@ export async function POST(request: Request) {
 
       // USER REQUIREMENT: If images are present (attached or references), Omni model must use 'reference_to_video', NOT 'text_to_video'
       if (totalImagesInInput > 0 && safeEffectiveTask === 'text_to_video' && !isExtendOrEdit) {
+        safeEffectiveTask = 'reference_to_video'
+      }
+
+      // Vertex AI Gemini Omni rule: When multiple images are provided (2 or more), task must strictly be 'reference_to_video', NOT 'image_to_video'
+      if (totalImagesInInput > 1 && safeEffectiveTask === 'image_to_video' && !isExtendOrEdit) {
         safeEffectiveTask = 'reference_to_video'
       }
 
@@ -950,7 +998,10 @@ export async function POST(request: Request) {
                 continue
               }
 
-              const isSpeechErr = mErrStr.toLowerCase().includes('speech edit') || mErrStr.toLowerCase().includes('speech edits')
+              const isSpeechErr =
+                mErrStr.toLowerCase().includes('speech edit') ||
+                mErrStr.toLowerCase().includes('speech edits') ||
+                mErrStr.includes('UNABLE_TO_PROCESS_SPEECH_EDITS')
 
               // If previousInteractionId failed (and not a speech edit error), retry as a standalone extend interaction
               if (previousInteractionId && !isSpeechErr && loadedVideos.length > 0) {
@@ -986,14 +1037,18 @@ export async function POST(request: Request) {
                 }
               }
 
-              // Seamless continuation fallback:
-              // When extending a video that contains speech/audio, Google Gemini Omni rejects speech edits ("The model is currently unable to process speech edits").
-              // To solve this, we extract the last frame of the video and use 'image_to_video'.
+              // SPEECH EDIT FALLBACK (Synchronous):
+              // When extending/editing a video that contains speech/audio, Google Gemini Omni rejects speech edits ("The model is currently unable to process speech edits").
+              // To solve this, we extract the keyframe of the video and use 'image_to_video' with a clean continuation prompt.
               // This creates a seamless visual continuation without triggering speech edit restrictions!
-              if (isExtendOrEdit) {
+              if (isSpeechErr || isExtendOrEdit) {
                 if (loadedImages.length === 0 && loadedVideos.length > 0) {
                   try {
-                    const frameBase64 = await extractLastFrameFromBase64Video(loadedVideos[0].data)
+                    const frameBase64 =
+                      videoTask === 'edit'
+                        ? (await extractFirstFrameFromBase64Video(loadedVideos[0].data)) ||
+                          (await extractLastFrameFromBase64Video(loadedVideos[0].data))
+                        : await extractLastFrameFromBase64Video(loadedVideos[0].data)
                     if (frameBase64) {
                       loadedImages.push({
                         data: frameBase64,
@@ -1001,13 +1056,18 @@ export async function POST(request: Request) {
                       })
                     }
                   } catch (frameErr) {
-                    console.warn(`[Take ${takeIndex + 1}] Last frame extraction notice:`, frameErr)
+                    console.warn(`[Take ${takeIndex + 1}] Keyframe extraction notice:`, frameErr)
                   }
                 }
 
                 if (loadedImages.length > 0) {
                   try {
-                    console.info(`[Take ${takeIndex + 1}] Falling back to seamless image_to_video continuation from last frame...`)
+                    const continuationPrompt = buildContinuationPrompt(
+                      prompt,
+                      videoTask === 'edit' ? 'edit' : 'extend',
+                      directives
+                    )
+                    console.info(`[Take ${takeIndex + 1}] Speech edit detected. Falling back to seamless image_to_video continuation from keyframe with prompt: "${continuationPrompt}"`)
                     const imgFallbackPayload: any = {
                       model: candidateModel,
                       input: [
@@ -1018,7 +1078,7 @@ export async function POST(request: Request) {
                         },
                         {
                           type: 'text',
-                          text: promptWithSystem + (directives || ''),
+                          text: continuationPrompt,
                         },
                       ],
                       response_format: responseFormatWithAspect,
@@ -1065,112 +1125,81 @@ export async function POST(request: Request) {
           }
         }
 
-        // SPEECH EDIT FALLBACK: Google Omni returns "The model is currently unable to process speech edits"
-        // if an existing video with speech/audio is extended.
+        // SPEECH EDIT FALLBACK (Asynchronous during polling):
+        // Google Omni returns "The model is currently unable to process speech edits"
+        // if an existing video with speech/audio is extended or edited.
         if (interaction?.status === 'failed' || interaction?.error) {
           const errString = JSON.stringify(interaction.error || interaction).toLowerCase()
-          const isSpeechError = errString.includes('speech edit') || errString.includes('speech edits')
+          const isSpeechError =
+            errString.includes('speech edit') ||
+            errString.includes('speech edits') ||
+            errString.includes('unable_to_process_speech_edits')
 
-          if (isSpeechError && isExtendOrEdit) {
-            // Step A: If chained session failed with speech edit, retry standalone extend with loaded video
-            if (previousInteractionId && loadedVideos.length > 0) {
-              console.info(`[Take ${takeIndex + 1}] Chained interaction failed with speech edit. Retrying as standalone extend...`)
+          if (isSpeechError && (isExtendOrEdit || loadedVideos.length > 0)) {
+            console.info(`[Take ${takeIndex + 1}] Polling returned speech edit restriction. Executing keyframe continuation via image_to_video...`)
+
+            if (loadedImages.length === 0 && loadedVideos.length > 0) {
               try {
-                const standalonePayload: any = {
-                  model: candidateModels[0],
-                  input: [
-                    {
-                      type: 'video',
-                      data: loadedVideos[0].data,
-                      mime_type: loadedVideos[0].mimeType || 'video/mp4',
-                      name: 'Video1',
-                    },
-                    {
-                      type: 'text',
-                      text: promptWithSystem + (directives || ''),
-                    },
-                  ],
-                  response_format: baseResponseFormat,
-                  generation_config: {
-                    video_config: {
-                      task: videoTask === 'edit' ? 'edit' : 'extend',
-                    },
-                  },
+                const frameBase64 =
+                  videoTask === 'edit'
+                    ? (await extractFirstFrameFromBase64Video(loadedVideos[0].data)) ||
+                      (await extractLastFrameFromBase64Video(loadedVideos[0].data))
+                    : await extractLastFrameFromBase64Video(loadedVideos[0].data)
+                if (frameBase64) {
+                  loadedImages.push({
+                    data: frameBase64,
+                    mimeType: 'image/png',
+                  })
                 }
-                interaction = await videoClient.interactions.create(standalonePayload)
-                let retryPoll = 0
-                while (
-                  interaction &&
-                  (interaction.status === 'in_progress' || interaction.status === 'pending') &&
-                  retryPoll < maxPollAttempts
-                ) {
-                  await new Promise((resolve) => setTimeout(resolve, 2000))
-                  retryPoll++
-                  interaction = await activeClient.interactions.get(interaction.id)
-                }
-              } catch (retryErr) {
-                console.warn(`[Take ${takeIndex + 1}] Standalone retry error:`, retryErr)
+              } catch (frameErr) {
+                console.warn(`[Take ${takeIndex + 1}] Polling fallback frame extraction notice:`, frameErr)
               }
             }
 
-            // Step B: If standalone extend also fails with speech edit (because the video contains speech audio),
-            // seamlessly continue via image_to_video starting from the last frame / start image.
-            const stillSpeechError =
-              interaction?.status === 'failed' &&
-              JSON.stringify(interaction.error || '').toLowerCase().includes('speech edit')
-
-            if (stillSpeechError || isSpeechError) {
-              if (loadedImages.length === 0 && loadedVideos.length > 0) {
-                try {
-                  const frameBase64 = await extractLastFrameFromBase64Video(loadedVideos[0].data)
-                  if (frameBase64) {
-                    loadedImages.push({
-                      data: frameBase64,
-                      mimeType: 'image/png',
-                    })
-                  }
-                } catch (frameErr) {
-                  console.warn(`[Take ${takeIndex + 1}] Polling fallback frame extraction notice:`, frameErr)
-                }
-              }
-
-              if (loadedImages.length > 0) {
-                console.info(`[Take ${takeIndex + 1}] Model cannot edit speech track. Falling back to seamless image_to_video continuation from last frame...`)
-                try {
-                  const imgFallbackPayload: any = {
-                    model: candidateModels[0],
-                    input: [
-                      {
-                        type: 'image',
-                        data: loadedImages[0].data,
-                        mime_type: loadedImages[0].mimeType || 'image/png',
-                      },
-                      {
-                        type: 'text',
-                        text: promptWithSystem + (directives || ''),
-                      },
-                    ],
-                    response_format: responseFormatWithAspect,
-                    generation_config: {
-                      video_config: {
-                        task: 'image_to_video',
-                      },
+            if (loadedImages.length > 0) {
+              try {
+                const continuationPrompt = buildContinuationPrompt(
+                  prompt,
+                  videoTask === 'edit' ? 'edit' : 'extend',
+                  directives
+                )
+                console.info(`[Take ${takeIndex + 1}] Model cannot edit speech track. Falling back to seamless image_to_video continuation from keyframe with prompt: "${continuationPrompt}"`)
+                const imgFallbackPayload: any = {
+                  model: candidateModels[0],
+                  input: [
+                    {
+                      type: 'image',
+                      data: loadedImages[0].data,
+                      mime_type: loadedImages[0].mimeType || 'image/png',
                     },
-                  }
-                  interaction = await videoClient.interactions.create(imgFallbackPayload)
-                  let imgPoll = 0
-                  while (
-                    interaction &&
-                    (interaction.status === 'in_progress' || interaction.status === 'pending') &&
-                    imgPoll < maxPollAttempts
-                  ) {
-                    await new Promise((resolve) => setTimeout(resolve, 2000))
-                    imgPoll++
-                    interaction = await activeClient.interactions.get(interaction.id)
-                  }
-                } catch (imgErr) {
-                  console.warn(`[Take ${takeIndex + 1}] Last frame fallback error:`, imgErr)
+                    {
+                      type: 'text',
+                      text: continuationPrompt,
+                    },
+                  ],
+                  response_format: responseFormatWithAspect,
+                  generation_config: {
+                    video_config: {
+                      task: 'image_to_video',
+                    },
+                  },
                 }
+                let fallbackInteraction = await videoClient.interactions.create(imgFallbackPayload)
+                let imgPoll = 0
+                while (
+                  fallbackInteraction &&
+                  (fallbackInteraction.status === 'in_progress' || fallbackInteraction.status === 'pending') &&
+                  imgPoll < maxPollAttempts
+                ) {
+                  await new Promise((resolve) => setTimeout(resolve, 2000))
+                  imgPoll++
+                  fallbackInteraction = await activeClient.interactions.get(fallbackInteraction.id)
+                }
+                if (fallbackInteraction && fallbackInteraction.status !== 'failed' && !(fallbackInteraction as any).error) {
+                  interaction = fallbackInteraction
+                }
+              } catch (imgErr) {
+                console.warn(`[Take ${takeIndex + 1}] Last frame fallback error:`, imgErr)
               }
             }
           }
@@ -1208,7 +1237,7 @@ export async function POST(request: Request) {
 
       for (const inter of interactions) {
         if (!inter) continue
-        const videoMedia = await extractOmniVideoMedia(inter)
+        const videoMedia = await extractOmniVideoMedia(inter, projectId)
         if (videoMedia?.url) {
           validVideos.push({
             url: videoMedia.url,
@@ -1259,7 +1288,7 @@ export async function POST(request: Request) {
         return NextResponse.json({
           text:
             generatedText ||
-            `🎬 **Gemini Omni Flash Video${outputHeader}**\n\n• **Prompt:** "${prompt}"\n• **Outputs:** ${validVideos.length} take${validVideos.length > 1 ? 's' : ''}\n• **Resolution:** ${videoResolution}\n• **Aspect Ratio:** ${omniAspectRatio}\n• **Model:** gemini-omni-1.1-flash\n• **Storage:** ${validVideos[0].provider === 'bunny' ? 'Bunny CDN' : 'Local fallback'}\n\n*Cinematic motion sequence synthesized directly via Google Gemini Omni Interactions API.*`,
+            `🎬 **Gemini Omni Flash Video${outputHeader}**\n\n• **Prompt:** "${prompt}"\n• **Outputs:** ${validVideos.length} take${validVideos.length > 1 ? 's' : ''}\n• **Resolution:** ${videoResolution}\n• **Aspect Ratio:** ${aspectRatio}${aspectRatio !== omniAspectRatio ? ` (${omniAspectRatio} container)` : ''}\n• **Model:** gemini-omni-1.1-flash\n• **Storage:** ${validVideos[0].provider === 'bunny' ? 'Bunny CDN' : 'Local fallback'}\n\n*Cinematic motion sequence synthesized directly via Google Gemini Omni Interactions API.*`,
           mediaUrl: validVideos[0].url,
           mediaUrls: validVideos.map((v) => v.url),
           mediaItems: validVideos.map((v, idx) => ({
@@ -1275,7 +1304,8 @@ export async function POST(request: Request) {
           mediaKind: 'Video',
           storageProvider: validVideos[0].provider,
           bunnyPath: validVideos[0].bunnyPath,
-          aspectRatio: omniAspectRatio,
+          aspectRatio: aspectRatio,
+          nativeAspectRatio: omniAspectRatio,
           resolution: videoResolution,
           interactionId: validVideos[0].interactionId,
           model: validVideos[0].model || candidateModels[0] || 'gemini-omni-1.1-flash-preview',
@@ -1291,7 +1321,8 @@ export async function POST(request: Request) {
           text: generatedText,
           mediaUrl: undefined,
           mediaKind: 'Video',
-          aspectRatio: omniAspectRatio,
+          aspectRatio: aspectRatio,
+          nativeAspectRatio: omniAspectRatio,
           resolution: videoResolution,
           interactionId: firstInter?.id,
           model: firstInter?.model || candidateModels[0] || 'gemini-omni-1.1-flash-preview',
@@ -1495,14 +1526,14 @@ function referenceLookupError(err: unknown, model: string) {
 }
 
 
-async function persistGeneratedImage(bytes: Buffer): Promise<{
+async function persistGeneratedImage(bytes: Buffer, projectId?: string): Promise<{
   url: string
   provider: 'bunny' | 'local'
   bunnyPath?: string
   warning?: string
 }> {
   try {
-    const uploaded = await uploadGeneratedImage(new Uint8Array(bytes), 'image/png')
+    const uploaded = await uploadGeneratedImage(new Uint8Array(bytes), 'image/png', { projectId })
     return { url: uploaded.url, provider: 'bunny', bunnyPath: uploaded.path }
   } catch (error) {
     // Do not discard paid model output if Bunny is temporarily unavailable. Keep a local

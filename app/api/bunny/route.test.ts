@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync, existsSync } from 'fs'
 import path from 'path'
-import { GET } from './route'
+import { GET, DELETE } from './route'
 
 if (!process.env.BUNNY_STORAGE_ZONE) {
   const envPath = path.resolve(process.cwd(), '.env.local')
@@ -37,5 +37,20 @@ describe('/api/bunny route', () => {
     expect(data.references.some((r: any) => r.tag === 'ENV_EARTH_ORBIT_V1')).toBe(true)
     expect(data.frames.some((f: any) => f.shotId === 'H1')).toBe(true)
     expect(data.videos.some((v: any) => v.shotId === 'H1')).toBe(true)
+  }, 20000)
+
+  test('deletes asset via DELETE endpoint with url or path', async () => {
+    const req = new Request('http://localhost:3000/api/bunny', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: 'https://gemini-ideas.b-cdn.net/gemini/projects/test/test-nonexistent-file.png',
+      }),
+    })
+    const res = await DELETE(req)
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.success).toBe(true)
+    expect(data.bunnyPath).toBe('gemini/projects/test/test-nonexistent-file.png')
   }, 20000)
 })

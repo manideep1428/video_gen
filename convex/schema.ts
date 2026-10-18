@@ -2,13 +2,25 @@ import { defineSchema, defineTable } from 'convex/server'
 import { v } from 'convex/values'
 
 export default defineSchema({
+  // Studio projects. Mirrored from the browser so a project survives a device
+  // change; localStorage stays as the offline cache and optimistic write target.
+  projects: defineTable({
+    projectId: v.string(),
+    name: v.string(),
+    description: v.optional(v.string()),
+    color: v.optional(v.string()),
+    activeChatId: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index('by_project_id', ['projectId']).index('by_updated_at', ['updatedAt']),
   chats: defineTable({
     chatId: v.string(),
+    projectId: v.optional(v.string()),
     title: v.string(),
     model: v.string(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_chat_id', ['chatId']).index('by_updated_at', ['updatedAt']),
+  }).index('by_chat_id', ['chatId']).index('by_updated_at', ['updatedAt']).index('by_project', ['projectId']),
   messages: defineTable({
     chatId: v.string(),
     role: v.union(v.literal('user'), v.literal('assistant')),

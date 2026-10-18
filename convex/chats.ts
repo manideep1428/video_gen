@@ -28,6 +28,7 @@ export const get = query({
 export const save = mutation({
   args: {
     chatId: v.string(),
+    projectId: v.optional(v.string()),
     title: v.string(),
     model: v.string(),
     messages: v.array(messageValidator),
@@ -35,8 +36,24 @@ export const save = mutation({
   handler: async (ctx, args) => {
     const now = Date.now()
     const existing = await ctx.db.query('chats').withIndex('by_chat_id', (q) => q.eq('chatId', args.chatId)).unique()
-    if (existing) await ctx.db.patch(existing._id, { title: args.title, model: args.model, updatedAt: now })
-    else await ctx.db.insert('chats', { chatId: args.chatId, title: args.title, model: args.model, createdAt: now, updatedAt: now })
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        title: args.title,
+        model: args.model,
+        updatedAt: now,
+        // Claim unscoped legacy chats for their project on first save.
+        ...(args.projectId && !existing.projectId ? { projectId: args.projectId } : {}),
+      })
+    } else {
+      await ctx.db.insert('chats', {
+        chatId: args.chatId,
+        projectId: args.projectId,
+        title: args.title,
+        model: args.model,
+        createdAt: now,
+        updatedAt: now,
+      })
+    }
     const oldMessages = await ctx.db.query('messages').withIndex('by_chat_id', (q) => q.eq('chatId', args.chatId)).collect()
     await Promise.all(oldMessages.map((message) => ctx.db.delete(message._id)))
     await Promise.all(args.messages.map((message) => ctx.db.insert('messages', { chatId: args.chatId, ...message })))
@@ -44,8 +61,16 @@ export const save = mutation({
 })
 
 export const list = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { projectId: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    // Project-scoped sidebar: strictly return only this project's chats
+    if (args.projectId) {
+      const own = await ctx.db
+        .query('chats')
+        .withIndex('by_project', (q) => q.eq('projectId', args.projectId))
+        .take(100)
+      return own.sort((a, b) => b.updatedAt - a.updatedAt)
+    }
     return await ctx.db.query('chats').withIndex('by_updated_at').order('desc').take(100)
   },
 })

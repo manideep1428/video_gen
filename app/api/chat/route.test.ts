@@ -8,6 +8,12 @@ const resolverCalls: Array<{ tags: string[]; options: { limit: number; byteBudge
 const bunnyUploadCalls: Array<{ bytes: Uint8Array; contentType: string }> = []
 let generatedParts: any[] = [{ text: 'mock render notes' }]
 let resolverImpl: (tags: string[]) => Promise<any> = async () => emptyResolution()
+let interactionsCreateImpl: (payload: any) => Promise<any> = async () => ({
+  id: 'interaction-1',
+  status: 'completed',
+  output_video: { uri: 'https://example.test/video.mp4' },
+})
+let interactionsGetImpl: (id: string) => Promise<any> = async () => ({})
 
 function emptyResolution() {
   return { references: [], applied: [], missing: [], skipped: [] }
@@ -27,11 +33,18 @@ mock.module('@google/genai', () => ({
     interactions = {
       create: async (payload: any) => {
         interactionCreateCalls.push(payload)
-        return { id: 'interaction-1', status: 'completed', output_video: { uri: 'https://example.test/video.mp4' } }
+        return interactionsCreateImpl(payload)
       },
-      get: async () => ({}),
+      get: async (id: string) => {
+        return interactionsGetImpl(id)
+      },
     }
   },
+}))
+
+mock.module('@/lib/video-frames', () => ({
+  extractLastFrameFromBase64Video: async () => 'bGFzdF9mcmFtZV9kYXRh',
+  extractFirstFrameFromBase64Video: async () => 'Zmlyc3RfZnJhbWVfZGF0YQ==',
 }))
 
 mock.module('@/lib/bunny-storage', () => ({
@@ -82,6 +95,12 @@ beforeEach(() => {
   bunnyUploadCalls.length = 0
   generatedParts = [{ text: 'mock render notes' }]
   resolverImpl = async () => emptyResolution()
+  interactionsCreateImpl = async () => ({
+    id: 'interaction-1',
+    status: 'completed',
+    output_video: { uri: 'https://example.test/video.mp4' },
+  })
+  interactionsGetImpl = async () => ({})
 })
 
 describe('/api/chat reference tags — image models', () => {
@@ -528,6 +547,178 @@ describe('/api/chat credentials segregation (video JSON vs image API key)', () =
     expect(payload.input[1].type).toBe('text')
     // Reference images must not be in input
     expect(payload.input.some((p: any) => p.type === 'image')).toBe(false)
+  })
+
+  test('video generation with 9:16 portrait aspect ratio sets native 9:16 in response_format and returns 9:16', async () => {
+    interactionCreateCalls.length = 0
+    const res = await post({
+      prompt: 'A futuristic city vertical shot',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      aspectRatio: '9:16',
+      resolution: '1080p',
+    })
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.aspectRatio).toBe('9:16')
+    expect(json.nativeAspectRatio).toBe('9:16')
+    expect(json.resolution).toBe('1080p')
+
+    const payload = interactionCreateCalls[0]
+    expect(payload.response_format?.aspect_ratio).toBe('9:16')
+    expect(payload.response_format?.resolution).toBe('1080p')
+  })
+
+  test('video generation with 1:1 square aspect ratio sets native 16:9 container, injects framing directive, and returns 1:1', async () => {
+    interactionCreateCalls.length = 0
+    const res = await post({
+      prompt: 'A spinning marble on a chain reaction track',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      aspectRatio: '1:1',
+      resolution: '720p',
+    })
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.aspectRatio).toBe('1:1')
+    expect(json.nativeAspectRatio).toBe('16:9')
+
+    const payload = interactionCreateCalls[0]
+    expect(payload.response_format?.aspect_ratio).toBe('16:9')
+    const inputText = typeof payload.input === 'string' ? payload.input : payload.input[0].text
+    expect(inputText).toContain('Composition: 1:1 aspect ratio framing')
+  })
+
+  test('video generation with 4:5 portrait aspect ratio sets native 9:16 container, injects framing directive, and returns 4:5', async () => {
+    interactionCreateCalls.length = 0
+    const res = await post({
+      prompt: 'A fashion model walking in rain',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      aspectRatio: '4:5',
+      resolution: '1080p',
+    })
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.aspectRatio).toBe('4:5')
+    expect(json.nativeAspectRatio).toBe('9:16')
+
+    const payload = interactionCreateCalls[0]
+    expect(payload.response_format?.aspect_ratio).toBe('9:16')
+    const inputText = typeof payload.input === 'string' ? payload.input : payload.input[0].text
+    expect(inputText).toContain('Composition: 4:5 aspect ratio framing')
+  })
+
+  test('speech edit recovery: recovers synchronously from speech edit restriction on extend via keyframe image_to_video', async () => {
+    let callCount = 0
+    interactionsCreateImpl = async (payload: any) => {
+      callCount++
+      if (callCount === 1) {
+        // First call fails with native Google speech edit restriction
+        throw new Error('The model is currently unable to process speech edits.')
+      }
+      // Fallback call succeeds with image_to_video
+      return { id: 'fallback-interaction-1', status: 'completed', output_video: { uri: 'https://example.test/extended.mp4' } }
+    }
+
+    const res = await post({
+      prompt: 'Extend this video: continue the scene seamlessly.',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      task: 'extend',
+      previousInteractionId: 'prev-interaction-with-speech-123',
+      attachments: [
+        { name: 'source_video.mp4', kind: 'Video', mimeType: 'video/mp4', dataUrl: 'data:video/mp4;base64,VkEx' },
+      ],
+    })
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.mediaUrl).toBeDefined()
+    expect(callCount).toBe(2)
+    // The second call must have switched to image_to_video with keyframe and sanitized continuation prompt
+    const fallbackPayload = interactionCreateCalls[1]
+    expect(fallbackPayload.generation_config?.video_config?.task).toBe('image_to_video')
+    expect(fallbackPayload.input[0].type).toBe('image')
+    expect(fallbackPayload.input[1].text).toContain('Continuing seamlessly from this final keyframe: continue the scene seamlessly.')
+    expect(fallbackPayload.input[1].text).not.toContain('Extend this video:')
+  })
+
+  test('speech edit recovery: recovers asynchronously during polling from speech edit failure via keyframe image_to_video', async () => {
+    let callCount = 0
+    interactionsCreateImpl = async (payload: any) => {
+      callCount++
+      if (callCount === 1) {
+        // Initial creation succeeds, but will fail during polling
+        return { id: 'initial-pending-interaction', status: 'pending' }
+      }
+      return { id: 'fallback-interaction-polling', status: 'completed', output_video: { uri: 'https://example.test/poll-recovered.mp4' } }
+    }
+
+    interactionsGetImpl = async (id: string) => {
+      if (id === 'initial-pending-interaction') {
+        return {
+          id,
+          status: 'failed',
+          error: { code: 400, message: 'The model is currently unable to process speech edits.' },
+        }
+      }
+      return { id, status: 'completed', output_video: { uri: 'https://example.test/poll-recovered.mp4' } }
+    }
+
+    const res = await post({
+      prompt: 'Extend this scene: camera zooms in.',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      task: 'extend',
+      previousInteractionId: 'prev-interaction-456',
+      attachments: [
+        { name: 'source_video.mp4', kind: 'Video', mimeType: 'video/mp4', dataUrl: 'data:video/mp4;base64,VkEx' },
+      ],
+    })
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.mediaUrl).toBeDefined()
+    expect(callCount).toBe(2)
+    const fallbackPayload = interactionCreateCalls[1]
+    expect(fallbackPayload.generation_config?.video_config?.task).toBe('image_to_video')
+    expect(fallbackPayload.input[0].type).toBe('image')
+    expect(fallbackPayload.input[1].text).toContain('Continuing seamlessly from this final keyframe: camera zooms in.')
+  })
+
+  test('speech edit recovery: recovers from speech edit on video edit task via first keyframe image_to_video', async () => {
+    let callCount = 0
+    interactionsCreateImpl = async (payload: any) => {
+      callCount++
+      if (callCount === 1) {
+        throw new Error('UNABLE_TO_PROCESS_SPEECH_EDITS: Voice editing is not supported.')
+      }
+      return { id: 'edit-fallback-interaction', status: 'completed', output_video: { uri: 'https://example.test/edited.mp4' } }
+    }
+
+    const res = await post({
+      prompt: 'Keep everything else the same, but add fireworks in the night sky.',
+      mode: 'video',
+      model: 'gemini-omni-1.1-flash-preview',
+      task: 'edit',
+      previousInteractionId: 'prev-edit-interaction-789',
+      attachments: [
+        { name: 'source_video.mp4', kind: 'Video', mimeType: 'video/mp4', dataUrl: 'data:video/mp4;base64,VkEx' },
+      ],
+    })
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.mediaUrl).toBeDefined()
+    expect(callCount).toBe(2)
+    const fallbackPayload = interactionCreateCalls[1]
+    expect(fallbackPayload.generation_config?.video_config?.task).toBe('image_to_video')
+    expect(fallbackPayload.input[0].type).toBe('image')
+    expect(fallbackPayload.input[1].text).toContain('Synthesize video starting from this keyframe with the following visual modification: add fireworks in the night sky.')
   })
 })
 

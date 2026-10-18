@@ -107,3 +107,51 @@ export async function extractLastFrameFromBase64Video(videoBase64: string): Prom
   return null
 }
 
+/**
+ * Extracts the first/opening frame (at 0.1s) of an MP4 video as a base64 PNG string using ffmpeg.
+ * Used as a seamless fallback when editing videos that contain speech/audio,
+ * overcoming Google Gemini Omni's "unable to process speech edits" limitation.
+ */
+export async function extractFirstFrameFromBase64Video(videoBase64: string): Promise<string | null> {
+  const binary = getFfmpegBinary()
+  if (!binary || !videoBase64) return null
+
+  const tempDir = os.tmpdir()
+  const randomSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  const tempVidPath = path.join(tempDir, `vid_first_${randomSuffix}.mp4`)
+  const tempImgPath = path.join(tempDir, `frame_first_${randomSuffix}.png`)
+
+  try {
+    const videoBuffer = Buffer.from(videoBase64, 'base64')
+    if (videoBuffer.length === 0) return null
+    fs.writeFileSync(tempVidPath, videoBuffer)
+
+    execFileSync(
+      binary,
+      [
+        '-y',
+        '-ss', '0.1',
+        '-i', tempVidPath,
+        '-vframes', '1',
+        '-q:v', '2',
+        tempImgPath,
+      ],
+      { stdio: 'ignore', timeout: 5000 }
+    )
+
+    if (fs.existsSync(tempImgPath)) {
+      const imgBuf = fs.readFileSync(tempImgPath)
+      if (imgBuf.length > 0) {
+        return imgBuf.toString('base64')
+      }
+    }
+  } catch (err) {
+    console.warn('First frame extraction notice:', err)
+  } finally {
+    try { if (fs.existsSync(tempVidPath)) fs.unlinkSync(tempVidPath) } catch {}
+    try { if (fs.existsSync(tempImgPath)) fs.unlinkSync(tempImgPath) } catch {}
+  }
+
+  return null
+}
+

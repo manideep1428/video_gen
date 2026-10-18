@@ -123,6 +123,28 @@ export type ThinkingLevel = 'minimal' | 'high'
 export type AspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:2' | '2:3' | '4:5' | '21:9'
 export type OutputCount = 1 | 2 | 3 | 4
 
+export function getVideoAspectRatioClass(ar?: string): string {
+  switch (ar) {
+    case '9:16':
+      return 'aspect-[9/16] max-h-[520px]'
+    case '1:1':
+      return 'aspect-square'
+    case '4:3':
+      return 'aspect-[4/3]'
+    case '21:9':
+      return 'aspect-[21/9]'
+    case '3:2':
+      return 'aspect-[3/2]'
+    case '2:3':
+      return 'aspect-[2/3] max-h-[520px]'
+    case '4:5':
+      return 'aspect-[4/5] max-h-[520px]'
+    case '16:9':
+    default:
+      return 'aspect-video'
+  }
+}
+
 export type Model = {
   id: string
   name: string
@@ -188,6 +210,8 @@ export type Message = {
   missingReferenceTags?: string[]
   skippedReferenceTags?: string[]
   parallelTakes?: ParallelTakeProgress[]
+  /** Resolved reference objects with image URLs and tags sent to the model */
+  references?: { tag: string; url?: string | null; dataUrl?: string; label?: string; mimeType?: string }[]
 }
 
 // Editorial Curated Models: Strictly Image (Nano Banana series) and Video (Gemini Omni)
@@ -265,21 +289,21 @@ const STYLE_PRESETS = [
 ]
 
 const CAMERA_PRESETS = [
-  { id: 'none', label: 'Default / Free Camera', value: '' },
-  { id: 'unbroken', label: 'Continuous Unbroken Shot', value: 'In a single continuous shot, continuous smooth movement, no scene cuts' },
-  { id: 'tracking', label: 'Smooth Cinematic Tracking', value: 'Smooth cinematic tracking shot with shallow depth of field, 24fps' },
-  { id: 'drone', label: '4K Drone Aerial Flyover', value: 'Cinematic drone flyover shot with slow wide-angle sweep and golden light' },
-  { id: 'slowmo', label: '120fps Extreme Slow Motion', value: 'Extreme slow-motion 120fps capture with fluid motion dynamics' },
-  { id: 'handheld', label: 'Organic Handheld Drift', value: 'Subtle organic handheld camera motion with gentle natural shake' },
+  { id: 'none', label: 'None (Natural / No Directive)', desc: 'Clean prompt — no camera directives injected', value: '' },
+  { id: 'unbroken', label: 'Continuous Unbroken Shot', desc: 'Single continuous shot, no scene cuts', value: 'In a single continuous shot, continuous smooth movement, no scene cuts' },
+  { id: 'tracking', label: 'Smooth Cinematic Tracking', desc: 'Tracking shot with shallow depth of field', value: 'Smooth cinematic tracking shot with shallow depth of field, 24fps' },
+  { id: 'drone', label: '4K Drone Aerial Flyover', desc: 'Slow wide-angle drone sweep', value: 'Cinematic drone flyover shot with slow wide-angle sweep and golden light' },
+  { id: 'slowmo', label: '120fps Extreme Slow Motion', desc: 'Extreme slow-motion 120fps fluid capture', value: 'Extreme slow-motion 120fps capture with fluid motion dynamics' },
+  { id: 'handheld', label: 'Organic Handheld Drift', desc: 'Subtle organic drift with gentle shake', value: 'Subtle organic handheld camera motion with gentle natural shake' },
 ]
 
 const AUDIO_PRESETS = [
-  { id: 'none', label: 'Auto Scene Audio', value: '' },
-  { id: 'ambient', label: 'Synchronized Foley Soundscape', value: 'Rich binaural ambient soundscape with synchronized environmental foley' },
-  { id: 'calm', label: 'Calm Acoustic Instrumental', value: 'Calm gentle acoustic instrumental music in the background' },
-  { id: 'orchestral', label: 'Dramatic Cinematic Score', value: 'Dramatic cinematic orchestral score with emotional crescendo' },
-  { id: 'electronic', label: 'Minimalist Synth Beat', value: 'High energy modern electronic synthwave beat' },
-  { id: 'nodialogue', label: 'Pure Foley (No Speech)', value: 'No dialogue, pure background sound effects and atmosphere' },
+  { id: 'none', label: 'None (Natural Scene Audio)', desc: 'Clean prompt — native model audio synthesis', value: '' },
+  { id: 'ambient', label: 'Synchronized Foley Soundscape', desc: 'Binaural ambient soundscape with synced foley', value: 'Rich binaural ambient soundscape with synchronized environmental foley' },
+  { id: 'calm', label: 'Calm Acoustic Instrumental', desc: 'Gentle acoustic background instrumental', value: 'Calm gentle acoustic instrumental music in the background' },
+  { id: 'orchestral', label: 'Dramatic Cinematic Score', desc: 'Cinematic orchestral score with crescendo', value: 'Dramatic cinematic orchestral score with emotional crescendo' },
+  { id: 'electronic', label: 'Minimalist Synth Beat', desc: 'Modern electronic synthwave beat', value: 'High energy modern electronic synthwave beat' },
+  { id: 'nodialogue', label: 'Pure Foley (No Speech)', desc: 'Pure background sound effects, no dialogue', value: 'No dialogue, pure background sound effects and atmosphere' },
 ]
 
 function tagArray(value: unknown): string[] | undefined {
@@ -430,6 +454,18 @@ export default function Page() {
       document.documentElement.classList.add('dark')
     }
 
+    function handleGlobalKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        const target = e.target as HTMLElement | null
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+          return
+        }
+        e.preventDefault()
+        setIsSidebarOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', handleGlobalKeyDown)
+
     const storedProjects = loadProjectsFromStorage()
     setProjects(storedProjects)
     const activeId = loadActiveProjectId(storedProjects)
@@ -482,6 +518,60 @@ export default function Page() {
   // ------------------------------------------------------------------
   const [projects, setProjects] = useState<Project[]>(DEFAULT_PROJECTS)
   const [activeProjectId, setActiveProjectId] = useState<string>(DEFAULT_PROJECTS[0].id)
+
+  // Projects are mirrored to Convex so a project created here survives a device
+  // change. localStorage stays the offline cache; Convex is the shared source of truth.
+  const remoteProjects = useQuery(api.projects.list)
+  const saveProjectRemote = useMutation(api.projects.save)
+  const removeProjectRemote = useMutation(api.projects.remove)
+  const projectsSyncedRef = useRef(false)
+
+  /**
+   * Merge Convex projects with the local cache exactly once, then push any
+   * local-only projects up. Without this a project created on this device is
+   * invisible everywhere else. The ref keeps React StrictMode's double-invoked
+   * effect from syncing twice.
+   */
+  useEffect(() => {
+    if (projectsSyncedRef.current || remoteProjects === undefined) return
+    projectsSyncedRef.current = true
+
+    const stored = loadProjectsFromStorage()
+    const byId = new Map<string, Project>()
+    for (const p of stored) byId.set(p.id, p)
+
+    // Convex wins for rows it already knows about, so renames propagate.
+    for (const r of remoteProjects) {
+      byId.set(r.projectId, {
+        id: r.projectId,
+        name: r.name,
+        description: r.description,
+        color: r.color,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+        activeChatId: r.activeChatId,
+      })
+    }
+
+    const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt)
+    if (merged.length > 0) {
+      setProjects(merged)
+      saveProjectsToStorage(merged)
+      // Push local-only projects so the next device sees them too.
+      for (const p of merged) {
+        if (!remoteProjects.some((r) => r.projectId === p.id)) {
+          void saveProjectRemote({
+            projectId: p.id,
+            name: p.name,
+            description: p.description,
+            color: p.color,
+            activeChatId: p.activeChatId,
+            createdAt: p.createdAt,
+          }).catch((err) => console.warn('Project sync notice:', err))
+        }
+      }
+    }
+  }, [remoteProjects, saveProjectRemote])
   const activeProject = useMemo(() => {
     return projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? DEFAULT_PROJECTS[0]
   }, [projects, activeProjectId])
@@ -516,12 +606,39 @@ export default function Page() {
     setProjectMedia(loadProjectMediaFromStorage(projectId))
     setProjectFolders(loadProjectFolders(projectId))
     setAttachments([])
+    setAttachment(null)
+    setPrompt('')
+    setDismissedTags(new Set())
+    setEditingMessageIndex(null)
+    setEditingMessageText('')
+    setExpandedTextIndices({})
+    setSelectedOutputTabs({})
+
     const found = projects.find((p) => p.id === projectId)
-    if (found?.activeChatId) {
-      setChatId(found.activeChatId)
+    const projectLocalChats = loadSavedChatsFromStorage(projectId)
+
+    let targetChatId = found?.activeChatId
+    if (!targetChatId || !projectLocalChats.some((c) => c.chatId === targetChatId)) {
+      targetChatId = projectLocalChats[0]?.chatId
+    }
+
+    if (targetChatId) {
+      setChatId(targetChatId)
       if (typeof window !== 'undefined') {
-        window.history.replaceState(null, '', `?chat=${found.activeChatId}`)
+        window.history.replaceState(null, '', `?chat=${targetChatId}`)
       }
+    } else {
+      const newId = crypto.randomUUID()
+      setChatId(newId)
+      setMessages(starterMessages)
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', `?chat=${newId}`)
+      }
+      setProjects((prev) => {
+        const updated = prev.map((p) => (p.id === projectId ? { ...p, activeChatId: newId } : p))
+        saveProjectsToStorage(updated)
+        return updated
+      })
     }
     setCopyNotice(`Switched to project "${found?.name ?? projectId}"`)
   }
@@ -540,6 +657,15 @@ export default function Page() {
     const updated = [newProj, ...projects]
     setProjects(updated)
     saveProjectsToStorage(updated)
+    // Mirror to Convex so the project is visible on every device, not just this browser.
+    void saveProjectRemote({
+      projectId: newId,
+      name: newProj.name,
+      description: newProj.description,
+      color: newProj.color,
+      activeChatId: newProj.activeChatId,
+      createdAt: newProj.createdAt,
+    }).catch((err) => console.warn('Project create sync notice:', err))
     setActiveProjectId(newId)
     saveActiveProjectId(newId)
     setProjectMedia([])
@@ -557,6 +683,8 @@ export default function Page() {
     if (remaining.length === 0) return
     setProjects(remaining)
     saveProjectsToStorage(remaining)
+    // Remove from Convex too, otherwise the next sync brings the deleted project back.
+    void removeProjectRemote({ projectId }).catch((err) => console.warn('Project delete sync notice:', err))
     if (activeProjectId === projectId) {
       setActiveProjectId(remaining[0].id)
       saveActiveProjectId(remaining[0].id)
@@ -816,7 +944,7 @@ export default function Page() {
   const saveChat = useMutation(api.chats.save)
   const deleteChat = useMutation(api.chats.remove)
   const renameChat = useMutation(api.chats.rename)
-  const recentChats = useQuery(api.chats.list)
+  const recentChats = useQuery(api.chats.list, { projectId: activeProjectId })
 
   const [localSavedChats, setLocalSavedChats] = useState<LocalSavedChat[]>([])
   const [chatSearchQuery, setChatSearchQuery] = useState('')
@@ -842,8 +970,10 @@ export default function Page() {
       }
     >()
 
-    // 1. Add local saved chats first
+    // 1. Add local saved chats STRICTLY scoped to the active project
     for (const c of localSavedChats) {
+      const projId = c.projectId || DEFAULT_PROJECTS[0].id
+      if (projId !== activeProjectId) continue
       map.set(c.chatId, {
         chatId: c.chatId,
         title: c.title,
@@ -854,8 +984,10 @@ export default function Page() {
       })
     }
 
-    // 2. Overlay Convex chats
+    // 2. Convex chats: strictly scoped to active project
     for (const c of recentChats ?? []) {
+      const projId = c.projectId || DEFAULT_PROJECTS[0].id
+      if (projId !== activeProjectId) continue
       const existing = map.get(c.chatId)
       map.set(c.chatId, {
         chatId: c.chatId,
@@ -874,7 +1006,7 @@ export default function Page() {
     return list.filter(
       (c) => c.title.toLowerCase().includes(q) || c.chatId.toLowerCase().includes(q)
     )
-  }, [localSavedChats, recentChats, chatSearchQuery])
+  }, [localSavedChats, recentChats, chatSearchQuery, activeProjectId])
 
   // ------------------------------------------------------------------
   // @TAG reference library (Convex): detect tags in the prompt and match them
@@ -1119,9 +1251,67 @@ export default function Page() {
     )
   }
 
+  async function handleDeleteMedia(mediaId: string) {
+    if (!activeProject?.id) return
+    const targetItem = projectMedia.find((m) => m.id === mediaId)
+    // 1. Immediately remove from local state and storage for responsive UI
+    const updated = deleteProjectMediaItem(activeProject.id, mediaId)
+    setProjectMedia(updated)
+
+    if (targetItem) {
+      // 2. Delete asset from Bunny CDN storage
+      if (targetItem.url) {
+        try {
+          await fetch('/api/bunny', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: targetItem.url,
+              tag: targetItem.tag,
+              projectId: activeProject.id,
+            }),
+          })
+        } catch (err) {
+          console.warn('Failed to delete asset from Bunny:', err)
+        }
+      }
+
+      // 3. If item had an associated Convex reference tag, delete that reference record
+      if (targetItem.tag) {
+        const matchingRef = referenceLibrary?.find(
+          (r) => r.tag.toLowerCase() === targetItem.tag?.toLowerCase() && r.projectId === activeProject.id
+        )
+        if (matchingRef?._id) {
+          try {
+            await fetch(`/api/references?id=${encodeURIComponent(matchingRef._id)}`, { method: 'DELETE' })
+          } catch (refErr) {
+            console.warn('Failed to delete matching reference from Convex:', refErr)
+          }
+        }
+      }
+
+      setCopyNotice(`Deleted "${targetItem.name || 'asset'}" from project and storage`)
+    }
+  }
+
+  async function handleDeleteReference(refId: string) {
+    const targetRef = referenceLibrary?.find((r) => r._id === refId)
+    try {
+      const res = await fetch(`/api/references?id=${encodeURIComponent(refId)}`, { method: 'DELETE' })
+      if (res.ok) {
+        setCopyNotice(`Deleted reference @${targetRef?.tag || ''} from Convex and Bunny storage`)
+      }
+    } catch (err) {
+      console.warn('Failed to delete reference:', err)
+    }
+  }
+
   const [isSyncingBunny, setIsSyncingBunny] = useState(false)
 
   async function handleSyncBunny() {
+    // Re-entrancy guard: the auto-sync effect and the header button can both
+    // fire, which would write every Bunny reference into Convex twice.
+    if (isSyncingBunny) return
     setIsSyncingBunny(true)
     try {
       // 1. Sync references from Bunny into Convex strictly scoped to active project
@@ -1219,6 +1409,40 @@ export default function Page() {
               createdAt: u.dateCreated ? new Date(u.dateCreated).getTime() : Date.now(),
             })
           }
+        } else {
+          // Any user-created project: pull only its own namespaced Bunny folder,
+          // so media from one project never appears in another.
+          for (const g of listData.generated || []) {
+            incoming.push({
+              id: g.id,
+              projectId: activeProjectId,
+              kind: g.kind,
+              url: g.url,
+              name: g.name,
+              prompt: g.prompt,
+              modelId: g.modelId,
+              modelName: g.modelName,
+              folder: g.folder || 'R&D Experiments',
+              storageProvider: 'bunny',
+              createdAt: g.dateCreated ? new Date(g.dateCreated).getTime() : Date.now(),
+            })
+          }
+
+          for (const u of listData.uploads || []) {
+            incoming.push({
+              id: u.id,
+              projectId: activeProjectId,
+              kind: u.kind,
+              url: u.url,
+              name: u.name,
+              prompt: 'Uploaded file from Bunny Storage.',
+              modelId: 'upload',
+              modelName: 'User Upload',
+              folder: u.folder || 'Uploaded Media',
+              storageProvider: 'bunny',
+              createdAt: u.dateCreated ? new Date(u.dateCreated).getTime() : Date.now(),
+            })
+          }
         }
 
         if (incoming.length > 0) {
@@ -1240,13 +1464,21 @@ export default function Page() {
     }
   }
 
-  // Auto-sync Bunny references & files on load
+  // Auto-sync Bunny references & files once per project on load. The ref makes
+  // this idempotent so React StrictMode's double-invoked effect (and fast
+  // remounts) cannot sync the same project twice.
+  const autoSyncedProjectsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
+    if (!activeProjectId || autoSyncedProjectsRef.current.has(activeProjectId)) return
+    autoSyncedProjectsRef.current.add(activeProjectId)
     const timer = setTimeout(() => {
       void handleSyncBunny()
     }, 1200)
     return () => clearTimeout(timer)
-  }, [])
+    // handleSyncBunny is intentionally omitted: it closes over activeProjectId,
+    // which is already the dependency, so re-running it here would double-sync.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProjectId])
 
   const tagLookupPending =
     promptTags.length > 0 && (referenceLibrary === undefined || lookupTagKey !== promptTagKey || tagLookup === undefined)
@@ -1442,6 +1674,26 @@ export default function Page() {
           uploadUrl: videoUrl,
         },
       ])
+      // Capture the video's keyframe in background as a fallback image for speech-edit limitations
+      void captureVideoLastFrame(videoUrl).then((frameData) => {
+        if (frameData) {
+          setAttachments((prev) => {
+            const hasVid = prev.some((a) => a.kind === 'Video')
+            if (!hasVid) return prev
+            if (prev.some((a) => a.name === 'keyframe.png' || a.name === 'last_frame.png')) return prev
+            return [
+              ...prev,
+              {
+                name: 'keyframe.png',
+                kind: 'Image',
+                mimeType: 'image/png',
+                dataUrl: frameData,
+                uploadUrl: frameData,
+              },
+            ]
+          })
+        }
+      })
     }
     setPrompt('Keep everything else the same, but ')
     setActiveView('studio')
@@ -1543,9 +1795,6 @@ export default function Page() {
     if (newMode === 'video') {
       const omniModel = models.find((m) => m.id === 'gemini-omni-1.1-flash-preview') ?? models[3]
       setModel(omniModel)
-      if (aspectRatio !== '16:9' && aspectRatio !== '9:16') {
-        setAspectRatio('16:9')
-      }
       const hasVideos = attachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
       const imageCount = attachments.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
       const hasTags = promptTags.length > 0
@@ -1560,9 +1809,6 @@ export default function Page() {
     } else {
       const defaultImg = models.find((m) => m.mode === 'image') ?? models[0]
       setModel(defaultImg)
-      if (aspectRatio === '16:9') {
-        setAspectRatio('1:1')
-      }
       // MODEL RESTRICTION: Image models strictly reject video attachments
       if (attachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))) {
         setAttachments((prev) => prev.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)))
@@ -1575,9 +1821,6 @@ export default function Page() {
     setModel(targetModel)
     setMode(targetModel.mode)
     if (targetModel.mode === 'video') {
-      if (aspectRatio !== '16:9' && aspectRatio !== '9:16') {
-        setAspectRatio('16:9')
-      }
       const hasVideos = attachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
       const imageCount = attachments.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
       const hasTags = promptTags.length > 0
@@ -1589,9 +1832,6 @@ export default function Page() {
     } else if (targetModel.mode === 'chat') {
       // Chat mode supports text, images, videos, and project references
     } else {
-      if (aspectRatio === '16:9') {
-        setAspectRatio('1:1')
-      }
       if (attachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))) {
         setAttachments((prev) => prev.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)))
         setCopyNotice('Video(s) cleared: Image models only support image inputs')
@@ -1808,6 +2048,7 @@ export default function Page() {
       try {
         await saveChat({
           chatId,
+          projectId: activeProject.id,
           title,
           model: model.id,
           messages: formatted,
@@ -1817,6 +2058,7 @@ export default function Page() {
           const stripped = formatted.map(({ attachmentsPayload, ...rest }) => rest)
           await saveChat({
             chatId,
+            projectId: activeProject.id,
             title,
             model: model.id,
             messages: stripped as any,
@@ -1906,6 +2148,11 @@ export default function Page() {
     if (typeof window !== 'undefined') {
       window.history.replaceState(null, '', `?chat=${newId}`)
     }
+    setProjects((prev) => {
+      const updated = prev.map((p) => (p.id === activeProjectId ? { ...p, activeChatId: newId } : p))
+      saveProjectsToStorage(updated)
+      return updated
+    })
     setCopyNotice('New chat started')
     requestAnimationFrame(() => textareaRef.current?.focus())
   }
@@ -1924,7 +2171,7 @@ export default function Page() {
     const trimmed = editingMessageText.trim()
     if (!trimmed || isLoading) return
     const targetMsg = messages[index]
-    const msgAttachments = targetMsg?.attachments || (targetMsg?.attachment ? [targetMsg.attachment] : undefined)
+    const rawAttachments = targetMsg?.attachments || (targetMsg?.attachment ? [targetMsg.attachment] : undefined) || []
 
     // Clear previous interaction ID so the new branch never chains or extends previous outputs
     setLastInteractionId(null)
@@ -1950,26 +2197,50 @@ export default function Page() {
       setSelectedStyle(targetMsg.stylePreset)
     }
 
-    // Reset videoTask to clean generation (never extend or edit on save & resend)
-    const hasVideos = (msgAttachments || []).some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
-    const imageCount = (msgAttachments || []).filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
-    const cleanTask: VideoTask =
-      imageCount > 1 || (hasVideos && imageCount > 0)
-        ? 'reference_to_video'
-        : imageCount === 1
-        ? 'image_to_video'
-        : 'text_to_video'
-    setVideoTask(cleanTask)
-    setCopyNotice('Re-running updated prompt as a clean generation...')
+    const isExtendPrompt = trimmed.toLowerCase().startsWith('extend this')
+    const isEditPrompt =
+      trimmed.toLowerCase().startsWith('keep everything else the same') ||
+      trimmed.toLowerCase().startsWith('edit this')
 
-    void submitPrompt(trimmed, msgAttachments, index)
+    let effectiveTask: VideoTask
+    let cleanAttachments = [...rawAttachments]
+
+    if (isExtendPrompt) {
+      effectiveTask = 'extend'
+    } else if (isEditPrompt) {
+      effectiveTask = 'edit'
+    } else {
+      // For clean regeneration, strip auto-attached extend/edit artifacts to avoid speech-tainted video references
+      cleanAttachments = rawAttachments.filter(
+        (a) => a.name !== 'source_video.mp4' && a.name !== 'last_frame.png' && a.name !== 'keyframe.png'
+      )
+      const hasVideos = cleanAttachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
+      const imageCount = cleanAttachments.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
+      effectiveTask =
+        imageCount > 1 || (hasVideos && imageCount > 0)
+          ? 'reference_to_video'
+          : imageCount === 1
+          ? 'image_to_video'
+          : 'text_to_video'
+    }
+
+    setVideoTask(effectiveTask)
+    setCopyNotice(
+      isExtendPrompt
+        ? 'Re-running video extension...'
+        : isEditPrompt
+        ? 'Re-running video edit...'
+        : 'Re-running updated prompt as a clean generation...'
+    )
+
+    void submitPrompt(trimmed, cleanAttachments, index)
   }
 
   function handleResendUserMessage(index: number) {
     if (isLoading) return
     const targetMsg = messages[index]
     if (!targetMsg) return
-    const msgAttachments = targetMsg.attachments || (targetMsg.attachment ? [targetMsg.attachment] : undefined)
+    const rawAttachments = targetMsg.attachments || (targetMsg.attachment ? [targetMsg.attachment] : undefined) || []
 
     // Clear previous interaction ID so the new branch never chains or extends previous outputs
     setLastInteractionId(null)
@@ -1995,19 +2266,43 @@ export default function Page() {
       setSelectedStyle(targetMsg.stylePreset)
     }
 
-    // Reset videoTask to clean generation (never extend or edit on resend)
-    const hasVideos = (msgAttachments || []).some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
-    const imageCount = (msgAttachments || []).filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
-    const cleanTask: VideoTask =
-      imageCount > 1 || (hasVideos && imageCount > 0)
-        ? 'reference_to_video'
-        : imageCount === 1
-        ? 'image_to_video'
-        : 'text_to_video'
-    setVideoTask(cleanTask)
-    setCopyNotice('Resending prompt as a clean generation...')
+    const isExtendPrompt = targetMsg.content.toLowerCase().startsWith('extend this')
+    const isEditPrompt =
+      targetMsg.content.toLowerCase().startsWith('keep everything else the same') ||
+      targetMsg.content.toLowerCase().startsWith('edit this')
 
-    void submitPrompt(targetMsg.content, msgAttachments, index)
+    let effectiveTask: VideoTask
+    let cleanAttachments = [...rawAttachments]
+
+    if (isExtendPrompt) {
+      effectiveTask = 'extend'
+    } else if (isEditPrompt) {
+      effectiveTask = 'edit'
+    } else {
+      // For clean regeneration, strip auto-attached extend/edit artifacts to avoid speech-tainted video references
+      cleanAttachments = rawAttachments.filter(
+        (a) => a.name !== 'source_video.mp4' && a.name !== 'last_frame.png' && a.name !== 'keyframe.png'
+      )
+      const hasVideos = cleanAttachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
+      const imageCount = cleanAttachments.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
+      effectiveTask =
+        imageCount > 1 || (hasVideos && imageCount > 0)
+          ? 'reference_to_video'
+          : imageCount === 1
+          ? 'image_to_video'
+          : 'text_to_video'
+    }
+
+    setVideoTask(effectiveTask)
+    setCopyNotice(
+      isExtendPrompt
+        ? 'Resending video extension...'
+        : isEditPrompt
+        ? 'Resending video edit...'
+        : 'Resending prompt as a clean generation...'
+    )
+
+    void submitPrompt(targetMsg.content, cleanAttachments, index)
   }
 
   async function submitPrompt(
@@ -2041,6 +2336,7 @@ export default function Page() {
                 formData.append('file', blob, att.name)
                 formData.append('mode', mode)
                 formData.append('chatId', chatId)
+                formData.append('projectId', activeProjectId)
 
                 const upRes = await fetch('/api/upload', {
                   method: 'POST',
@@ -2082,6 +2378,7 @@ export default function Page() {
                     mimeType: att.mimeType,
                     mode,
                     chatId,
+                    projectId: activeProjectId,
                   }),
                 })
                 if (upRes.ok) {
@@ -2115,7 +2412,7 @@ export default function Page() {
     let effectiveAttachments = [...activeAttachments]
     const hasInitialVideos = effectiveAttachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
 
-    if ((videoTask === 'extend' || videoTask === 'edit') && !hasInitialVideos && !interactionIdToSend) {
+    if ((videoTask === 'extend' || videoTask === 'edit') && !hasInitialVideos) {
       const lastVideoMsg = [...messages].reverse().find((m) => m.mediaKind === 'Video' && m.mediaUrl)
       if (lastVideoMsg && lastVideoMsg.mediaUrl) {
         const targetUrl = lastVideoMsg.mediaUrl
@@ -2133,9 +2430,9 @@ export default function Page() {
       }
     }
 
-    // For video extension: guarantee last_frame.png is available in attachments for seamless visual continuation
-    if (videoTask === 'extend') {
-      const hasImage = effectiveAttachments.some((a) => a.kind === 'Image' || a.name === 'last_frame.png')
+    // For video extension / edit: guarantee keyframe (last_frame.png / keyframe.png) is available in attachments for seamless visual continuation
+    if (videoTask === 'extend' || videoTask === 'edit') {
+      const hasImage = effectiveAttachments.some((a) => a.kind === 'Image' || a.name === 'last_frame.png' || a.name === 'keyframe.png')
       if (!hasImage) {
         const vidAttachment = effectiveAttachments.find(
           (a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)
@@ -2146,7 +2443,7 @@ export default function Page() {
             const frameData = await captureVideoLastFrame(vidUrl)
             if (frameData) {
               effectiveAttachments.push({
-                name: 'last_frame.png',
+                name: videoTask === 'edit' ? 'keyframe.png' : 'last_frame.png',
                 kind: 'Image',
                 mimeType: 'image/png',
                 dataUrl: frameData,
@@ -2172,6 +2469,18 @@ export default function Page() {
           ? promptTags.filter((tag) => !dismissedTags.has(tag))
           : extractTags(finalPrompt)
 
+    // Collect client-known reference items (from Project Assets / projectMedia or Convex) for all requested tags
+    const clientReferences = requestedReferenceTags
+      .map((tag) => getReferenceTag(referencesByTag, tag))
+      .filter((r): r is ReferenceItem => Boolean(r && (r.url || (r as any).dataUrl)))
+      .map((r) => ({
+        tag: r.tag,
+        url: r.url,
+        dataUrl: (r as any).dataUrl,
+        label: r.label,
+        mimeType: r.mimeType,
+      }))
+
     const userMessage: Message = {
       role: 'user',
       content: finalPrompt,
@@ -2186,47 +2495,34 @@ export default function Page() {
       model: model.id,
       timestamp: Date.now(),
       referenceTags: requestedReferenceTags.length > 0 ? requestedReferenceTags : undefined,
+      references: clientReferences.length > 0 ? clientReferences : undefined,
     }
-
-    // Collect client-known reference items (from Project Assets / projectMedia or Convex) for all requested tags
-    const clientReferences = requestedReferenceTags
-      .map((tag) => getReferenceTag(referencesByTag, tag))
-      .filter((r): r is ReferenceItem => Boolean(r && (r.url || (r as any).dataUrl)))
-      .map((r) => ({
-        tag: r.tag,
-        url: r.url,
-        dataUrl: (r as any).dataUrl,
-        label: r.label,
-        mimeType: r.mimeType,
-      }))
 
     // Determine clean video task for this request
     const hasVideos = effectiveAttachments.some((a) => a.kind === 'Video' || isVideoMedia(a.kind, a.uploadUrl || a.dataUrl))
     const imageCount = effectiveAttachments.filter((a) => a.kind !== 'Video' && !isVideoMedia(a.kind, a.uploadUrl || a.dataUrl)).length
+    const refCount = requestedReferenceTags.length
 
+    const isExplicitExtendOrEdit = videoTask === 'extend' || videoTask === 'edit'
     let taskForRequest = videoTask
-    if (isBranchOrResend || (!isExplicitChain && (videoTask === 'extend' || videoTask === 'edit'))) {
-      taskForRequest =
-        imageCount > 0
-          ? 'image_to_video'
-          : hasVideos
-            ? 'reference_to_video'
-            : 'text_to_video'
-      setVideoTask(taskForRequest)
-    } else if (videoTask === 'extend' && !hasVideos && !interactionIdToSend) {
-      taskForRequest = 'text_to_video'
-      setVideoTask('text_to_video')
-    } else if (imageCount > 0) {
-      // Whenever image attachments are present, Omni model uses image_to_video (or interpolate)
-      if (videoTask === 'text_to_video' || !videoTask) {
+
+    if (!isExplicitExtendOrEdit) {
+      if (refCount > 0 || imageCount > 1 || (hasVideos && imageCount > 0)) {
+        taskForRequest = 'reference_to_video'
+        setVideoTask('reference_to_video')
+      } else if (imageCount === 1) {
         taskForRequest = 'image_to_video'
         setVideoTask('image_to_video')
-      }
-    } else if (imageCount === 0 && !hasVideos) {
-      if (videoTask === 'image_to_video' || videoTask === 'reference_to_video') {
+      } else if (hasVideos) {
+        taskForRequest = 'reference_to_video'
+        setVideoTask('reference_to_video')
+      } else {
         taskForRequest = 'text_to_video'
         setVideoTask('text_to_video')
       }
+    } else if (!hasVideos && !interactionIdToSend) {
+      taskForRequest = 'text_to_video'
+      setVideoTask('text_to_video')
     }
 
     if (isBranchOrResend) {
@@ -2334,16 +2630,28 @@ export default function Page() {
                 data?.error?.toLowerCase().includes('concurrency'))
 
             if (isRetryableError) {
+              const isSpeechErr = data?.error?.toLowerCase().includes('speech edit')
               setParallelTakesProgress((prev) =>
                 prev
                   ? prev.map((t) =>
                       t.index === takeNum
-                        ? { ...t, stepText: `[Take 0${takeNum}] Transient notice — retrying standalone take in 3s...` }
+                        ? {
+                            ...t,
+                            stepText: isSpeechErr
+                              ? `[Take 0${takeNum}] Continuing seamlessly via keyframe render...`
+                              : `[Take 0${takeNum}] Transient notice — retrying standalone take in 3s...`,
+                          }
                         : t
                     )
                   : null
               )
-              await new Promise((r) => setTimeout(r, 2500 + idx * 800))
+              await new Promise((r) => setTimeout(r, 2000 + idx * 800))
+              const keyframeImg = effectiveAttachments.find(
+                (a) => a.kind === 'Image' || a.name === 'last_frame.png' || a.name === 'keyframe.png'
+              )
+              const retryAttachments = isSpeechErr && keyframeImg ? [keyframeImg] : effectiveAttachments
+              const retryTask = isSpeechErr && keyframeImg ? 'image_to_video' : taskForRequest
+
               res = await fetch('/api/chat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -2353,7 +2661,7 @@ export default function Page() {
                   mode: 'video',
                   aspectRatio,
                   resolution: videoResolution,
-                  task: taskForRequest,
+                  task: retryTask,
                   cameraPreset,
                   audioMood,
                   imageSize,
@@ -2361,8 +2669,8 @@ export default function Page() {
                   outputCount: 1,
                   takeIndex: takeNum,
                   previousInteractionId: undefined, // Always standalone branch on retry
-                  attachments: effectiveAttachments,
-                  attachment: primaryEffectiveAttachment,
+                  attachments: retryAttachments,
+                  attachment: retryAttachments[0] ?? null,
                   referenceTags: requestedReferenceTags,
                   references: clientReferences,
                   projectId: activeProjectId,
@@ -2538,24 +2846,70 @@ export default function Page() {
         }),
       })
 
-      const data = await response.json().catch(() => null)
+      let activeResponse = response
+      let activeData = await response.json().catch(() => null)
 
-      if (!response.ok || data?.isError || data?.error) {
-        const errorMsg = data?.error || data?.message || `HTTP ${response.status}: Pipeline request failed`
+      // Double-layer speech edit recovery on single take
+      if (!activeResponse.ok || activeData?.isError || activeData?.error) {
+        const errStr = (activeData?.error || activeData?.message || '').toLowerCase()
+        if (errStr.includes('speech edit') || errStr.includes('speech edits')) {
+          setCopyNotice('Speech edit restriction detected — continuing seamlessly from keyframe...')
+          const keyframeImg = effectiveAttachments.find(
+            (a) => a.kind === 'Image' || a.name === 'last_frame.png' || a.name === 'keyframe.png'
+          )
+          const retryAttachments = keyframeImg ? [keyframeImg] : effectiveAttachments
+          try {
+            const retryRes = await fetch('/api/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                prompt: finalPrompt,
+                model: model.id,
+                mode: model.mode,
+                aspectRatio,
+                resolution: videoResolution,
+                task: keyframeImg ? 'image_to_video' : taskForRequest,
+                cameraPreset,
+                audioMood,
+                imageSize,
+                thinkingLevel,
+                outputCount,
+                previousInteractionId: undefined, // Standalone continuation
+                attachments: retryAttachments,
+                attachment: retryAttachments[0] ?? null,
+                referenceTags: requestedReferenceTags,
+                references: clientReferences,
+                projectId: activeProjectId,
+                systemPrompt: activeSystemPrompt || undefined,
+              }),
+            })
+            const retryData = await retryRes.json().catch(() => null)
+            if (retryRes.ok && !retryData?.isError && !retryData?.error && (retryData?.mediaUrl || retryData?.mediaUrls)) {
+              activeResponse = retryRes
+              activeData = retryData
+            }
+          } catch (retryFetchErr) {
+            console.warn('Speech edit client retry notice:', retryFetchErr)
+          }
+        }
+      }
+
+      if (!activeResponse.ok || activeData?.isError || activeData?.error) {
+        const errorMsg = activeData?.error || activeData?.message || `HTTP ${activeResponse.status}: Pipeline request failed`
         const errorAssistantMessage: Message = {
           role: 'assistant',
           content: errorMsg,
           isError: true,
-          errorDetails: data?.details,
-          errorActionHint: data?.actionHint,
-          errorActionUrl: data?.actionUrl,
-          errorStatusCode: data?.statusCode || response.status,
-          textAnswer: data?.text,
+          errorDetails: activeData?.details,
+          errorActionHint: activeData?.actionHint,
+          errorActionUrl: activeData?.actionUrl,
+          errorStatusCode: activeData?.statusCode || activeResponse.status,
+          textAnswer: activeData?.text,
           retryPrompt: finalPrompt,
-          model: data?.model || model.id,
-          resolution: data?.resolution || (mode === 'video' ? videoResolution : imageSize),
+          model: activeData?.model || model.id,
+          resolution: activeData?.resolution || (mode === 'video' ? videoResolution : imageSize),
           timestamp: Date.now(),
-          ...responseReferenceTags(data),
+          ...responseReferenceTags(activeData),
         }
         const completedMessages = [...nextMessages, errorAssistantMessage]
         setMessages(completedMessages)
@@ -2563,44 +2917,44 @@ export default function Page() {
         return
       }
 
-      if (data.interactionId) {
-        setLastInteractionId(data.interactionId)
+      if (activeData.interactionId) {
+        setLastInteractionId(activeData.interactionId)
       }
 
       const isVideo =
-        data.mediaKind === 'Video' ||
-        (model.mode === 'video' && data.mediaKind !== 'Image')
+        activeData.mediaKind === 'Video' ||
+        (model.mode === 'video' && activeData.mediaKind !== 'Image')
 
       const assistantMessage: Message = {
         role: 'assistant',
-        content: data.text || 'Directive synthesized successfully.',
-        mediaUrl: data.mediaUrl,
-        mediaUrls: data.mediaUrls || (data.mediaUrl ? [data.mediaUrl] : undefined),
-        outputCount: data.outputCount || (data.mediaUrls ? data.mediaUrls.length : (data.mediaUrl ? 1 : undefined)),
+        content: activeData.text || 'Directive synthesized successfully.',
+        mediaUrl: activeData.mediaUrl,
+        mediaUrls: activeData.mediaUrls || (activeData.mediaUrl ? [activeData.mediaUrl] : undefined),
+        outputCount: activeData.outputCount || (activeData.mediaUrls ? activeData.mediaUrls.length : (activeData.mediaUrl ? 1 : undefined)),
         mediaKind: isVideo ? 'Video' : 'Image',
-        storageProvider: data.storageProvider,
-        bunnyPath: data.bunnyPath,
-        mediaMimeType: data.mediaMimeType,
-        mediaSize: data.mediaSize,
-        storageWarning: data.storageWarning,
-        aspectRatio: data.aspectRatio || aspectRatio,
-        resolution: data.resolution || data.imageSize,
-        model: data.model || model.id,
+        storageProvider: activeData.storageProvider,
+        bunnyPath: activeData.bunnyPath,
+        mediaMimeType: activeData.mediaMimeType,
+        mediaSize: activeData.mediaSize,
+        storageWarning: activeData.storageWarning,
+        aspectRatio: activeData.aspectRatio || aspectRatio,
+        resolution: activeData.resolution || activeData.imageSize,
+        model: activeData.model || model.id,
         retryPrompt: finalPrompt,
-        interactionId: data.interactionId,
-        systemPrompt: data.systemPrompt || activeSystemPrompt || undefined,
+        interactionId: activeData.interactionId,
+        systemPrompt: activeData.systemPrompt || activeSystemPrompt || undefined,
         timestamp: Date.now(),
-        ...responseReferenceTags(data),
+        ...responseReferenceTags(activeData),
       }
 
-      if (data.storageWarning) setCopyNotice(data.storageWarning)
+      if (activeData.storageWarning) setCopyNotice(activeData.storageWarning)
 
       // Add all generated outputs to Project Gallery (1 to 4 variations)
       const allGeneratedUrls: string[] =
-        Array.isArray(data.mediaUrls) && data.mediaUrls.length > 0
-          ? data.mediaUrls
-          : data.mediaUrl
-            ? [data.mediaUrl]
+        Array.isArray(activeData.mediaUrls) && activeData.mediaUrls.length > 0
+          ? activeData.mediaUrls
+          : activeData.mediaUrl
+            ? [activeData.mediaUrl]
             : []
 
       if (allGeneratedUrls.length > 0) {
@@ -2617,9 +2971,9 @@ export default function Page() {
             prompt: finalPrompt,
             modelId: model.id,
             modelName: model.name,
-            aspectRatio: data.aspectRatio || aspectRatio,
-            resolution: data.resolution || (isVideo ? videoResolution : imageSize),
-            storageProvider: data.storageProvider,
+            aspectRatio: activeData.aspectRatio || aspectRatio,
+            resolution: activeData.resolution || (isVideo ? videoResolution : imageSize),
+            storageProvider: activeData.storageProvider,
             createdAt: Date.now() + idx,
           }
           currentMedia = addProjectMediaItem(newMediaItem)
@@ -2745,6 +3099,7 @@ export default function Page() {
           formData.append('file', file)
           formData.append('mode', currentMode)
           formData.append('chatId', chatId)
+          formData.append('projectId', activeProjectId)
 
           const res = await fetch('/api/upload', {
             method: 'POST',
@@ -3025,7 +3380,7 @@ export default function Page() {
 
       <div className="flex flex-1 min-h-0 w-full overflow-hidden relative">
         {/* Mobile Backdrop for Left Sidebar */}
-        {isSidebarOpen && (
+        {isSidebarOpen && activeView === 'studio' && (
           <div
             onClick={() => setIsSidebarOpen(false)}
             className="md:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-xs transition-opacity"
@@ -3033,15 +3388,18 @@ export default function Page() {
           />
         )}
 
+
+
         {/* 2. LEFT SIDEBAR: STUDIO SESSIONS & REFERENCES */}
-        <aside
-          className={cn(
-            'flex shrink-0 flex-col border-r transition-all duration-200 select-none overflow-hidden',
-            theme === 'dark' ? 'border-white/5 bg-[#09090b]' : 'border-black/5 bg-[#F9F9FB]',
-            'md:relative fixed inset-y-0 left-0 z-50 h-full shadow-2xl md:shadow-none',
-            isSidebarOpen ? 'w-72 sm:w-80' : 'w-0 -translate-x-full border-r-0 opacity-0 pointer-events-none'
-          )}
-        >
+        {activeView === 'studio' && (
+          <aside
+            className={cn(
+              'flex shrink-0 flex-col border-r transition-all duration-200 select-none overflow-hidden',
+              theme === 'dark' ? 'border-white/5 bg-[#09090b]' : 'border-black/5 bg-[#F9F9FB]',
+              'md:relative fixed inset-y-0 left-0 z-50 h-full shadow-2xl md:shadow-none',
+              isSidebarOpen ? 'w-72 sm:w-80' : 'w-0 -translate-x-full border-r-0 opacity-0 pointer-events-none'
+            )}
+          >
           {/* Header */}
           <div className="flex h-12 items-center justify-between px-3 shrink-0">
             <div className="flex items-center gap-1">
@@ -3056,6 +3414,9 @@ export default function Page() {
                 )}
               >
                 Chats
+                {allSavedChats.length > 0 && (
+                  <span className="ml-1 text-[10px] opacity-70">({allSavedChats.length})</span>
+                )}
               </button>
               <button
                 type="button"
@@ -3095,12 +3456,13 @@ export default function Page() {
                 type="button"
                 onClick={() => setIsSidebarOpen(false)}
                 className={cn(
-                  'p-1.5 rounded-lg text-xs transition-colors cursor-pointer',
-                  theme === 'dark' ? 'text-stone-400 hover:text-white hover:bg-white/5' : 'text-stone-500 hover:text-black hover:bg-black/5'
+                  'flex items-center justify-center p-1.5 rounded-lg text-xs transition-colors cursor-pointer border',
+                  theme === 'dark' ? 'border-white/10 text-stone-300 hover:text-white hover:bg-white/10' : 'border-black/10 text-stone-600 hover:text-black hover:bg-black/5'
                 )}
-                title="Close sidebar"
+                title="Close sidebar (Ctrl+B)"
+                aria-label="Close sidebar"
               >
-                <PanelLeftClose className="size-3.5" />
+                <PanelLeftClose className="size-4" />
               </button>
             </div>
           </div>
@@ -3156,6 +3518,16 @@ export default function Page() {
             </div>
           )}
 
+          {/* Active Project Scope Header */}
+          {sidebarTab === 'sessions' && (
+            <div className="px-3 py-1 mb-1 flex items-center justify-between text-[11px] font-mono text-stone-500">
+              <span className="truncate max-w-[170px]">
+                Project: <span className="font-semibold text-amber-500">{activeProject.name}</span>
+              </span>
+              <span className="text-[10px] opacity-75">{allSavedChats.length} {allSavedChats.length === 1 ? 'chat' : 'chats'}</span>
+            </div>
+          )}
+
           {/* Sidebar Chat List / References Content */}
           <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
             {sidebarTab === 'references' ? (
@@ -3182,6 +3554,11 @@ export default function Page() {
                           onClick={() => {
                             if (!isRenaming) {
                               setChatId(c.chatId)
+                              setProjects((prev) => {
+                                const updated = prev.map((p) => (p.id === activeProjectId ? { ...p, activeChatId: c.chatId } : p))
+                                saveProjectsToStorage(updated)
+                                return updated
+                              })
                               if (typeof window !== 'undefined') {
                                 window.history.replaceState(null, '', `?chat=${c.chatId}`)
                               }
@@ -3311,8 +3688,8 @@ export default function Page() {
                   </div>
                 ) : (
                   <div className="py-12 px-4 text-center space-y-2 text-stone-500 font-sans text-xs">
-                    <p>No saved chats yet</p>
-                    <p className="text-[11px] opacity-60">Start typing a prompt or click &ldquo;New chat&rdquo;</p>
+                    <p className="font-semibold text-stone-300">No chats in {activeProject.name}</p>
+                    <p className="text-[11px] opacity-70">Start typing a prompt or click &ldquo;New chat&rdquo; to begin.</p>
                   </div>
                 )}
               </>
@@ -3369,6 +3746,7 @@ export default function Page() {
             </button>
           </div>
         </aside>
+        )}
 
         {/* 3. CENTER: EDITORIAL MAIN CANVAS & STREAM */}
         <section className={cn('relative z-10 flex h-full flex-1 flex-col min-w-0 overflow-hidden transition-colors duration-200', theme === 'dark' ? 'bg-[#0A0A0A]' : 'bg-[#F4F0E9]')}>
@@ -3381,7 +3759,10 @@ export default function Page() {
               availableTags={allProjectTags}
               folders={projectFolders}
               referenceLibrary={referenceLibrary ?? []}
-              onDeleteMedia={(id) => setProjectMedia(deleteProjectMediaItem(activeProject.id, id))}
+              isSidebarOpen={isSidebarOpen}
+              onToggleSidebar={() => setIsSidebarOpen((v) => !v)}
+              onDeleteMedia={handleDeleteMedia}
+              onDeleteReference={handleDeleteReference}
               onRenameMedia={handleRenameMedia}
               onMoveMediaToFolder={handleMoveMediaToFolder}
               onCreateFolder={handleCreateFolder}
@@ -3410,7 +3791,7 @@ export default function Page() {
               items={projectMedia}
               availableTags={allProjectTags}
               folders={projectFolders}
-              onDeleteMedia={(id) => setProjectMedia(deleteProjectMediaItem(activeProject.id, id))}
+              onDeleteMedia={handleDeleteMedia}
               onRenameMedia={handleRenameMedia}
               onMoveMediaToFolder={handleMoveMediaToFolder}
               onCreateFolder={handleCreateFolder}
@@ -3431,7 +3812,7 @@ export default function Page() {
               items={projectMedia}
               availableTags={allProjectTags}
               folders={projectFolders}
-              onDeleteMedia={(id) => setProjectMedia(deleteProjectMediaItem(activeProject.id, id))}
+              onDeleteMedia={handleDeleteMedia}
               onRenameMedia={handleRenameMedia}
               onMoveMediaToFolder={handleMoveMediaToFolder}
               onCreateFolder={handleCreateFolder}
@@ -3566,99 +3947,8 @@ export default function Page() {
                   </div>
                 </div>
 
-                {/* Right: Quick Aspect Ratio, Output Count, Resolution, New & Settings */}
+                {/* Right: New Chat, Save Chat & Settings */}
                 <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
-                  {/* Quick Aspect Ratio Selector */}
-                  <div
-                    className={cn(
-                      'hidden xl:flex items-center rounded-lg border p-0.5 gap-0.5 text-xs',
-                      theme === 'dark' ? 'border-white/10 bg-[#18181F]' : 'border-black/10 bg-white'
-                    )}
-                  >
-                    {(['16:9', '1:1', '9:16', '4:3'] as AspectRatio[]).map((ratio) => (
-                      <button
-                        key={ratio}
-                        type="button"
-                        onClick={() => setAspectRatio(ratio)}
-                        className={cn(
-                          'px-2 py-0.5 rounded text-[11px] font-medium transition-all',
-                          aspectRatio === ratio
-                            ? theme === 'dark'
-                              ? 'bg-white/15 text-white font-bold'
-                              : 'bg-black/10 text-black font-bold'
-                            : theme === 'dark'
-                              ? 'text-stone-400 hover:text-white'
-                              : 'text-stone-600 hover:text-black'
-                        )}
-                      >
-                        {ratio}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Output Count Quick Selector (1x, 2x, 3x, 4x variations as in docs) */}
-                  <div
-                    className={cn(
-                      'hidden lg:flex items-center rounded-lg border p-0.5 gap-0.5 text-xs transition-colors',
-                      mode === 'video'
-                        ? theme === 'dark'
-                          ? 'border-amber-500/30 bg-[#1A1815]'
-                          : 'border-amber-500/30 bg-amber-50/50'
-                        : theme === 'dark'
-                          ? 'border-white/10 bg-[#18181F]'
-                          : 'border-black/10 bg-white'
-                    )}
-                    title={
-                      mode === 'video'
-                        ? 'Omni Flash Parallel Video Takes: Generates 1 to 4 takes simultaneously via concurrent API calls'
-                        : 'Number of generated outputs (1 to 4 variations matching Google Cloud & Omni docs)'
-                    }
-                  >
-                    <span className="hidden xl:inline px-1.5 text-[10px] font-mono opacity-60 uppercase font-bold text-amber-500">
-                      {mode === 'video' ? '⚡ Takes:' : 'Outputs:'}
-                    </span>
-                    {([1, 2, 3, 4] as OutputCount[]).map((count) => (
-                      <button
-                        key={count}
-                        type="button"
-                        onClick={() => setOutputCount(count)}
-                        className={cn(
-                          'px-2 py-0.5 rounded text-[11px] font-medium transition-all cursor-pointer',
-                          outputCount === count
-                            ? 'bg-amber-500 text-stone-950 font-bold shadow-xs'
-                            : theme === 'dark'
-                              ? 'text-stone-400 hover:text-white'
-                              : 'text-stone-600 hover:text-black'
-                        )}
-                        title={
-                          mode === 'video'
-                            ? `${count} parallel video take${count > 1 ? 's' : ''} (concurrent Omni calls)`
-                            : `${count} output${count > 1 ? 's' : ''}`
-                        }
-                      >
-                        {count}x
-                      </button>
-                    ))}
-                    {mode === 'video' && outputCount > 1 && (
-                      <span className="hidden 2xl:inline text-[9px] font-mono px-1 py-0.2 text-amber-500/80 font-semibold uppercase">
-                        Parallel
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Resolution Pill */}
-                  <div
-                    className={cn(
-                      'hidden sm:flex items-center rounded-lg border px-2 py-1 text-xs font-mono font-medium',
-                      theme === 'dark' ? 'border-white/10 bg-[#18181F] text-stone-300' : 'border-black/10 bg-white text-stone-700'
-                    )}
-                  >
-                    <span className="opacity-50 text-[10px] mr-1">RES:</span>
-                    <span className="font-bold text-amber-500">
-                      {mode === 'video' ? videoResolution : imageSize}
-                    </span>
-                  </div>
-
                   {/* New Chat Button */}
                   <button
                     type="button"
@@ -3716,7 +4006,7 @@ export default function Page() {
           {/* Scrollable WorkFeed */}
           <div
             className={cn(
-              'flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 md:px-8 py-6 scroll-smooth editorial-grid',
+              'flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 md:px-8 py-6 scroll-smooth',
               attachments.length > 0 || activeTagRefs.length > 0 ? 'pb-72 sm:pb-80' : 'pb-52 sm:pb-60'
             )}
           >
@@ -3918,6 +4208,94 @@ export default function Page() {
                         )
                       })()}
 
+                      {/* Tagged AI Reference Images (Sent as inputs to model) */}
+                      {(() => {
+                        const tags = message.referenceTags || (message.references || []).map((r) => r.tag)
+                        if (!tags || tags.length === 0) return null
+                        const uniqueTags = Array.from(new Set(tags))
+                        const resolvedList = uniqueTags.map((tag) => {
+                          const savedRef = message.references?.find(
+                            (r) => r.tag.toLowerCase() === tag.toLowerCase() || normalizeTag(r.tag) === normalizeTag(tag)
+                          )
+                          if (savedRef && (savedRef.url || savedRef.dataUrl)) {
+                            return { tag, url: savedRef.url || savedRef.dataUrl!, label: savedRef.label }
+                          }
+                          const liveRef = getReferenceTag(referencesByTag, tag)
+                          const mediaUrl = liveRef?.url || (liveRef as any)?.dataUrl
+                          return { tag, url: mediaUrl || '', label: liveRef?.label }
+                        })
+
+                        if (resolvedList.length === 0) return null
+
+                        return (
+                          <div className="mb-3 p-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 dark:bg-amber-500/5">
+                            <div className="flex items-center justify-between mb-2">
+                              <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold text-amber-500 dark:text-amber-400">
+                                <AtSign className="size-3 text-amber-400" />
+                                <span>TAGGED AI REFERENCES ({resolvedList.length})</span>
+                              </div>
+                              <span className="text-[9px] font-mono text-emerald-500 dark:text-emerald-400 font-semibold flex items-center gap-1">
+                                <Check className="size-2.5" />
+                                SENT TO AI
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+                              {resolvedList.map((refItem, rIdx) => (
+                                <div
+                                  key={`msg-ref-${rIdx}`}
+                                  onClick={() => {
+                                    if (refItem.url) {
+                                      setModalMedia({
+                                        url: refItem.url,
+                                        kind: 'Image',
+                                        title: `@${refItem.tag} Reference Image`,
+                                      })
+                                    }
+                                  }}
+                                  className={cn(
+                                    'group relative size-18 sm:size-20 rounded-xl overflow-hidden border border-amber-500/40 bg-black/85 hover:border-amber-400 cursor-pointer shadow-xs transition-all shrink-0',
+                                    !refItem.url && 'border-amber-500/20 bg-stone-900/60'
+                                  )}
+                                  title={refItem.url ? `Click to inspect @${refItem.tag} reference image` : `@${refItem.tag} (image not found)`}
+                                >
+                                  {refItem.url ? (
+                                    <img
+                                      src={refItem.url}
+                                      alt={refItem.tag}
+                                      className="size-full object-cover group-hover:scale-105 transition-transform"
+                                    />
+                                  ) : (
+                                    <div className="size-full flex flex-col items-center justify-center p-1 text-center bg-stone-900 text-stone-400">
+                                      <AtSign className="size-3.5 text-amber-400 mb-0.5" />
+                                      <span className="text-[8px] font-mono font-bold truncate max-w-full">@{refItem.tag}</span>
+                                    </div>
+                                  )}
+
+                                  {/* Hover expand hint */}
+                                  {refItem.url && (
+                                    <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                                      <Maximize2 className="size-3 text-white" />
+                                    </div>
+                                  )}
+
+                                  {/* Top-left tag badge */}
+                                  <div className="absolute top-1 left-1 px-1 py-0.2 rounded bg-black/80 backdrop-blur-xs border border-amber-400/50 flex items-center gap-0.5 text-[8px] text-amber-300 font-mono font-bold pointer-events-none">
+                                    <AtSign className="size-2 text-amber-400" />
+                                    <span>REF</span>
+                                  </div>
+
+                                  {/* Bottom info pill: tag name */}
+                                  <div className="absolute inset-x-1 bottom-1 px-1.5 py-0.5 rounded-md bg-black/85 backdrop-blur-xs flex items-center justify-between text-[9px] text-amber-300 font-mono font-bold truncate pointer-events-none">
+                                    <span className="truncate">@{refItem.tag}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )
+                      })()}
+
                       {/* Content or Inline Edit Mode */}
                       {editingMessageIndex === index ? (
                         <div className="space-y-2.5 mt-1">
@@ -3935,7 +4313,7 @@ export default function Page() {
                             rows={Math.min(8, Math.max(3, editingMessageText.split('\n').length + 1))}
                             autoFocus
                             className={cn(
-                              'w-full p-3 text-sm rounded-xl border font-sans resize-y focus:outline-none focus:ring-2 focus:ring-amber-500/50 leading-relaxed',
+                              'w-full p-3 text-sm rounded-xl border font-sans resize-y focus:outline-none focus:border-amber-500 leading-relaxed',
                               theme === 'dark'
                                 ? 'bg-[#101014] border-white/20 text-[#F4F0E9] placeholder-stone-500'
                                 : 'bg-[#FAF8F5] border-black/20 text-[#0A0A0A] placeholder-stone-400'
@@ -3989,7 +4367,7 @@ export default function Page() {
                     >
                       <div className="flex items-center justify-between font-mono text-[10px] border-b border-red-500/20 pb-2 mb-3">
                         <div className="flex items-center gap-2">
-                          <span className="size-2 rounded-full bg-red-500 animate-pulse" />
+                          <span className="size-2 rounded-full bg-red-500" />
                           <span className="font-bold text-red-500 uppercase tracking-wider">
                             PIPELINE EXCEPTION // {message.model || model.code}
                           </span>
@@ -4017,9 +4395,47 @@ export default function Page() {
                               {displayContent}
                             </div>
 
-                            <ReferenceTagList theme={theme} label="REFERENCES SENT:" tags={message.appliedReferenceTags} />
-                            <ReferenceTagList theme={theme} label="NOT IN CONVEX:" tags={message.missingReferenceTags} tone="warning" />
-                            <ReferenceTagList theme={theme} label="SKIPPED (LIMIT):" tags={message.skippedReferenceTags} tone="warning" />
+                            <ReferenceTagList
+                              theme={theme}
+                              label="REFERENCES SENT:"
+                              tags={message.appliedReferenceTags}
+                              referencesByTag={referencesByTag}
+                              onPreviewImage={(url, tag) => {
+                                setModalMedia({
+                                  url,
+                                  kind: 'Image',
+                                  title: `@${tag} Reference Image`,
+                                })
+                              }}
+                            />
+                            <ReferenceTagList
+                              theme={theme}
+                              label="NOT IN CONVEX:"
+                              tags={message.missingReferenceTags}
+                              tone="warning"
+                              referencesByTag={referencesByTag}
+                              onPreviewImage={(url, tag) => {
+                                setModalMedia({
+                                  url,
+                                  kind: 'Image',
+                                  title: `@${tag} Reference Image`,
+                                })
+                              }}
+                            />
+                            <ReferenceTagList
+                              theme={theme}
+                              label="SKIPPED (LIMIT):"
+                              tags={message.skippedReferenceTags}
+                              tone="warning"
+                              referencesByTag={referencesByTag}
+                              onPreviewImage={(url, tag) => {
+                                setModalMedia({
+                                  url,
+                                  kind: 'Image',
+                                  title: `@${tag} Reference Image`,
+                                })
+                              }}
+                            />
 
                             {/* HOW TO FIX / ACTION REQUIRED CALLOUT */}
                             {(actionHint || actionUrl) && (
@@ -4033,7 +4449,7 @@ export default function Page() {
                               >
                                 <div className="space-y-1 text-xs">
                                   <div className="font-mono font-bold text-[10px] uppercase tracking-wider text-amber-500 flex items-center gap-1.5">
-                                    <span className="size-1.5 rounded-full bg-amber-500 animate-ping" />
+                                    <span className="size-1.5 rounded-full bg-amber-500" />
                                     <span>HOW TO FIX / RESOLUTION:</span>
                                   </div>
                                   <p className="leading-relaxed font-sans font-medium">{actionHint}</p>
@@ -4347,13 +4763,7 @@ export default function Page() {
                                         className={cn(
                                           'relative flex items-center justify-center bg-black/95 overflow-hidden',
                                           isOutVideo
-                                            ? message.aspectRatio === '9:16'
-                                              ? 'aspect-[9/16] max-h-[520px]'
-                                              : message.aspectRatio === '1:1'
-                                                ? 'aspect-square'
-                                                : message.aspectRatio === '4:3'
-                                                  ? 'aspect-[4/3]'
-                                                  : 'aspect-video'
+                                            ? getVideoAspectRatioClass(message.aspectRatio)
                                             : 'aspect-video sm:aspect-square'
                                         )}
                                         onClick={() => {
@@ -4677,13 +5087,13 @@ export default function Page() {
                                             className={cn(
                                               'group/reel relative rounded-lg border overflow-hidden cursor-pointer transition-all flex flex-col justify-between',
                                               isSelected
-                                                ? 'border-amber-500 ring-2 ring-amber-500/40 shadow-md bg-amber-500/5'
+                                                ? 'border-2 border-amber-500 bg-amber-500/10'
                                                 : theme === 'dark'
                                                   ? 'border-white/15 hover:border-amber-500/60 bg-black/50'
                                                   : 'border-black/15 hover:border-amber-500/60 bg-white'
                                             )}
                                           >
-                                            <div className="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
+                                            <div className={cn('relative bg-black flex items-center justify-center overflow-hidden', isTakeVid ? getVideoAspectRatioClass(message.aspectRatio) : 'aspect-video')}>
                                               {isTakeVid ? (
                                                 <video
                                                   src={takeUrl}
@@ -4792,9 +5202,47 @@ export default function Page() {
                         )
                       })()}
 
-                      <ReferenceTagList theme={theme} label="REFERENCES APPLIED:" tags={message.appliedReferenceTags} />
-                      <ReferenceTagList theme={theme} label="NOT IN CONVEX:" tags={message.missingReferenceTags} tone="warning" />
-                      <ReferenceTagList theme={theme} label="SKIPPED (LIMIT):" tags={message.skippedReferenceTags} tone="warning" />
+                      <ReferenceTagList
+                        theme={theme}
+                        label="REFERENCES APPLIED:"
+                        tags={message.appliedReferenceTags}
+                        referencesByTag={referencesByTag}
+                        onPreviewImage={(url, tag) => {
+                          setModalMedia({
+                            url,
+                            kind: 'Image',
+                            title: `@${tag} Applied Reference Image`,
+                          })
+                        }}
+                      />
+                      <ReferenceTagList
+                        theme={theme}
+                        label="NOT IN CONVEX:"
+                        tags={message.missingReferenceTags}
+                        tone="warning"
+                        referencesByTag={referencesByTag}
+                        onPreviewImage={(url, tag) => {
+                          setModalMedia({
+                            url,
+                            kind: 'Image',
+                            title: `@${tag} Reference Image`,
+                          })
+                        }}
+                      />
+                      <ReferenceTagList
+                        theme={theme}
+                        label="SKIPPED (LIMIT):"
+                        tags={message.skippedReferenceTags}
+                        tone="warning"
+                        referencesByTag={referencesByTag}
+                        onPreviewImage={(url, tag) => {
+                          setModalMedia({
+                            url,
+                            kind: 'Image',
+                            title: `@${tag} Reference Image`,
+                          })
+                        }}
+                      />
 
                       {/* Optional minimal footer */}
                       <div className={cn('mt-3 pt-2 border-t flex items-center justify-between font-mono text-[10px] opacity-60', theme === 'dark' ? 'border-white/10 text-[#A8A29E]' : 'border-black/10 text-[#57534E]')}>
@@ -4873,7 +5321,7 @@ export default function Page() {
                                   ? 'bg-emerald-500/20 text-emerald-400'
                                   : take.status === 'error'
                                     ? 'bg-red-500/20 text-red-400'
-                                    : 'bg-amber-500/20 text-amber-400 animate-pulse'
+                                    : 'bg-amber-500/20 text-amber-400'
                               )}
                             >
                               {take.status === 'completed' ? (
@@ -4884,14 +5332,14 @@ export default function Page() {
                                 'FAILED'
                               ) : (
                                 <>
-                                  <div className="size-1.5 rounded-full bg-amber-400 animate-ping" /> CALLING API
+                                  <div className="size-1.5 rounded-full bg-amber-400" /> CALLING API
                                 </>
                               )}
                             </span>
                           </div>
 
                           {/* Take Canvas Preview */}
-                          <div className="relative aspect-video rounded-lg overflow-hidden bg-black flex items-center justify-center">
+                          <div className={cn('relative rounded-lg overflow-hidden bg-black flex items-center justify-center', getVideoAspectRatioClass(aspectRatio))}>
                             {take.status === 'completed' && take.url ? (
                               <video
                                 src={take.url}
@@ -5008,7 +5456,7 @@ export default function Page() {
                   }
                 }}
                 className={cn(
-                  'relative rounded-[26px] p-2.5 sm:p-3 shadow-2xl backdrop-blur-xl border transition-all duration-150',
+                  'relative rounded-[26px] p-2.5 sm:p-3 border transition-all duration-150',
                   isDragging
                     ? 'border-blue-500 bg-blue-500/10'
                     : theme === 'dark'
@@ -5024,8 +5472,8 @@ export default function Page() {
                   </div>
                 )}
 
-                {/* 1. Inside Top: Attached Media Cards (Uploads / Clips) */}
-                {attachments.length > 0 && (
+                {/* 1. Inside Top: Attached Media Cards (Uploads / Clips & Tagged AI References) */}
+                {(attachments.length > 0 || activeTagRefs.length > 0) && (
                   <div className="flex items-center gap-2 overflow-x-auto pb-2 pt-0.5 px-1 no-scrollbar">
                     {/* Direct Uploaded Attachments */}
                     {attachments.map((att, attIdx) => {
@@ -5082,7 +5530,7 @@ export default function Page() {
 
                           {/* Hover expand hint */}
                           <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                            <Maximize2 className="size-3.5 text-white drop-shadow" />
+                            <Maximize2 className="size-3.5 text-white" />
                           </div>
 
                           {/* Bottom info pill: purple clapperboard/image icon + filename */}
@@ -5120,6 +5568,77 @@ export default function Page() {
                         </div>
                       )
                     })}
+
+                    {/* Divider if both direct attachments and tagged references are present */}
+                    {attachments.length > 0 && activeTagRefs.length > 0 && (
+                      <div className="h-10 w-px bg-white/20 dark:bg-white/15 mx-0.5 shrink-0" />
+                    )}
+
+                    {/* Tagged AI Reference Images Input Cards */}
+                    {activeTagRefs.map(({ tag, ref }) => {
+                      const mediaUrl = ref?.url || (ref as any)?.dataUrl
+                      return (
+                        <div
+                          key={`input-ref-${tag}`}
+                          onClick={() => {
+                            if (mediaUrl) {
+                              setModalMedia({
+                                url: mediaUrl,
+                                kind: 'Image',
+                                title: `@${tag} Reference Image`,
+                              })
+                            }
+                          }}
+                          className={cn(
+                            'group relative size-16 sm:size-18 rounded-xl overflow-hidden shrink-0 cursor-pointer shadow-xs transition-all border',
+                            'border-amber-500/50 hover:border-amber-400 bg-black/85 ring-1 ring-amber-500/20'
+                          )}
+                          title={`Tagged AI Reference: @${tag} (click to expand)`}
+                        >
+                          {mediaUrl ? (
+                            <img
+                              src={mediaUrl}
+                              alt={tag}
+                              className="size-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                          ) : (
+                            <div className="size-full flex flex-col items-center justify-center p-1 bg-stone-900/90 text-amber-400">
+                              <AtSign className="size-4 animate-pulse" />
+                              <span className="text-[8px] font-mono mt-0.5 truncate max-w-full font-bold">@{tag}</span>
+                            </div>
+                          )}
+
+                          {/* Hover expand hint */}
+                          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                            <Maximize2 className="size-3.5 text-white" />
+                          </div>
+
+                          {/* Top-left gold REF badge */}
+                          <div className="absolute top-1 left-1 px-1 py-0.2 rounded bg-black/80 backdrop-blur-xs border border-amber-400/50 flex items-center gap-0.5 text-[8px] text-amber-300 font-mono font-bold pointer-events-none">
+                            <AtSign className="size-2 text-amber-400" />
+                            <span>REF</span>
+                          </div>
+
+                          {/* Bottom info pill: yellow tag name */}
+                          <div className="absolute inset-x-1 bottom-1 px-1 py-0.5 rounded-md bg-black/85 backdrop-blur-xs flex items-center gap-0.5 text-[9px] text-amber-300 font-mono font-bold truncate pointer-events-none">
+                            <span className="truncate">@{tag}</span>
+                          </div>
+
+                          {/* Close button at top-right on hover: removes @tag from prompt */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleRemoveTag(tag)
+                            }}
+                            className="absolute top-0.5 right-0.5 size-4 rounded-full bg-black/80 hover:bg-red-600 text-white/90 hover:text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-xs cursor-pointer z-10"
+                            title={`Remove @${tag} reference`}
+                          >
+                            <X className="size-2.5" />
+                          </button>
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
 
@@ -5135,87 +5654,7 @@ export default function Page() {
                   />
                 )}
 
-                {/* Master System Rule Directive Pill Bar */}
-                <div
-                  className={cn(
-                    'mx-1 mb-2.5 px-3 py-1.5 rounded-xl border transition-all duration-300 flex items-center justify-between gap-2.5 text-xs font-mono',
-                    isSystemRuleEnabled && systemRuleId !== 'none'
-                      ? theme === 'dark'
-                        ? 'border-amber-500/35 bg-gradient-to-r from-amber-950/30 via-stone-900/60 to-amber-950/20 text-amber-200 shadow-[0_2px_12px_rgba(217,119,6,0.12)]'
-                        : 'border-amber-500/40 bg-gradient-to-r from-amber-500/10 via-white to-amber-500/5 text-amber-950 shadow-xs'
-                      : theme === 'dark'
-                        ? 'border-white/5 bg-stone-900/40 text-stone-400'
-                        : 'border-black/5 bg-stone-100/60 text-stone-600'
-                  )}
-                >
-                  <div
-                    onClick={() => setIsRulesModalOpen(true)}
-                    className="flex items-center gap-2 min-w-0 cursor-pointer group hover:opacity-90 transition-opacity flex-1"
-                    title="Click to browse presets or customize master rules"
-                  >
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Zap
-                        className={cn(
-                          'size-3.5 transition-all duration-200',
-                          isSystemRuleEnabled && systemRuleId !== 'none'
-                            ? 'fill-amber-400 text-amber-400 drop-shadow-[0_0_6px_rgba(245,158,11,0.6)]'
-                            : 'text-stone-500'
-                        )}
-                      />
-                      <span className="font-bold text-[10px] tracking-wider uppercase text-amber-500">
-                        RULE ON TOP
-                      </span>
-                      <span
-                        className={cn(
-                          'px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wide transition-colors',
-                          isSystemRuleEnabled && systemRuleId !== 'none'
-                            ? 'bg-amber-500/25 text-amber-400 border border-amber-500/40'
-                            : 'bg-stone-800 text-stone-400 border border-white/5'
-                        )}
-                      >
-                        {isSystemRuleEnabled && systemRuleId !== 'none'
-                          ? activePresetObj?.badge || 'CUSTOM'
-                          : 'OFF'}
-                      </span>
-                    </div>
 
-                    <span className="truncate text-[11px] font-sans opacity-85 group-hover:text-amber-400 transition-colors">
-                      {isSystemRuleEnabled && systemRuleId !== 'none'
-                        ? `${activePresetObj?.name || 'Custom'}: “${activeSystemPrompt}”`
-                        : 'Direct prompt (No rule injected on top)'}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setIsRulesModalOpen(true)}
-                      className={cn(
-                        'text-[10px] font-mono font-medium px-2 py-0.5 rounded transition-all cursor-pointer border',
-                        isSystemRuleEnabled && systemRuleId !== 'none'
-                          ? 'border-amber-500/30 text-amber-400 hover:bg-amber-500/20'
-                          : 'border-transparent text-stone-400 hover:text-stone-200 hover:bg-white/5'
-                      )}
-                    >
-                      Browse Rules
-                    </button>
-                    <TactileSwitch
-                      size="sm"
-                      checked={isSystemRuleEnabled && systemRuleId !== 'none'}
-                      onChange={(enabled) => {
-                        if (enabled) {
-                          if (systemRuleId === 'none') {
-                            handleSelectSystemRule('cinematic_master')
-                          } else {
-                            handleToggleSystemRule(true)
-                          }
-                        } else {
-                          handleToggleSystemRule(false)
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
 
                 {/* 3. Textarea with Colored @TAG Highlights in Yellow & Image Hover */}
                 <div className="relative w-full">
@@ -5396,25 +5835,14 @@ export default function Page() {
                       <Plus className="size-4" />
                     </button>
 
-                    {/* Mode tag pill */}
-                    <div
-                      className={cn(
-                        'hidden sm:flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-full font-mono font-medium border',
-                        theme === 'dark'
-                          ? 'border-white/10 bg-white/5 text-stone-300'
-                          : 'border-black/10 bg-black/5 text-stone-700'
-                      )}
-                    >
-                      <span className="size-1.5 rounded-full bg-amber-500" />
-                      <span>{mode === 'image' ? model.badge : `Omni · ${videoResolution}`}</span>
-                    </div>
+
 
                     {/* Master Rule quick switch button */}
                     <div
                       className={cn(
                         'hidden sm:flex items-center gap-1.5 text-[11px] pl-2 pr-1.5 py-0.5 rounded-full font-mono border transition-all',
                         isSystemRuleEnabled && systemRuleId !== 'none'
-                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-400 shadow-[0_0_12px_rgba(217,119,6,0.18)]'
+                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
                           : theme === 'dark'
                             ? 'border-white/10 bg-white/5 text-stone-400 hover:border-amber-500/30'
                             : 'border-black/10 bg-black/5 text-stone-600 hover:border-amber-500/30'
@@ -5472,7 +5900,7 @@ export default function Page() {
                         prompt.trim() && !isLoading
                           ? 'bg-blue-600 hover:bg-blue-500 text-white cursor-pointer'
                           : isLoading
-                            ? 'bg-blue-600 text-white animate-pulse cursor-pointer'
+                            ? 'bg-blue-600 text-white cursor-pointer'
                             : theme === 'dark'
                               ? 'bg-white/10 text-stone-500 cursor-not-allowed'
                               : 'bg-black/10 text-stone-400 cursor-not-allowed'
@@ -5502,7 +5930,7 @@ export default function Page() {
         </section>
 
         {/* 5. RIGHT COLUMN: EDITORIAL PARAMETER INSPECTOR */}
-        {isParamsOpen && activeView === 'studio' && (
+        {isParamsOpen && (
           <>
             {/* Mobile/Tablet Backdrop */}
             <div
@@ -5556,7 +5984,7 @@ export default function Page() {
                 className={cn(
                   'p-3.5 rounded-xl border transition-all space-y-3',
                   isSystemRuleEnabled && systemRuleId !== 'none'
-                    ? 'border-amber-500/40 bg-gradient-to-b from-amber-500/10 via-amber-950/10 to-transparent shadow-[0_0_18px_rgba(217,119,6,0.1)]'
+                    ? 'border-amber-500/40 bg-amber-500/10'
                     : theme === 'dark'
                       ? 'border-white/10 bg-[#141416]'
                       : 'border-black/10 bg-white'
@@ -5569,7 +5997,7 @@ export default function Page() {
                       className={cn(
                         'size-4 transition-colors',
                         isSystemRuleEnabled && systemRuleId !== 'none'
-                          ? 'text-amber-400 fill-amber-400 drop-shadow-[0_0_8px_rgba(245,158,11,0.6)]'
+                          ? 'text-amber-400 fill-amber-400'
                           : 'text-stone-400'
                       )}
                     />
@@ -5625,7 +6053,7 @@ export default function Page() {
                         </span>
                       </div>
                       <span className="text-[9px] font-mono text-emerald-400 font-bold flex items-center gap-1 shrink-0">
-                        <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        <span className="size-1.5 rounded-full bg-emerald-400" />
                         ACTIVE
                       </span>
                     </div>
@@ -5790,7 +6218,7 @@ export default function Page() {
                       rows={3}
                       placeholder="Write your custom system prompt directive..."
                       className={cn(
-                        'w-full text-[10px] font-sans p-2 rounded-md border resize-none leading-relaxed focus:outline-none focus:ring-1 focus:ring-amber-500',
+                        'w-full text-[10px] font-sans p-2 rounded-md border resize-none leading-relaxed focus:outline-none focus:border-amber-500',
                         theme === 'dark'
                           ? 'bg-black/60 border-amber-500/30 text-stone-200 placeholder-stone-500'
                           : 'bg-white border-amber-500/30 text-stone-900 placeholder-stone-400'
@@ -5938,26 +6366,43 @@ export default function Page() {
                   <span className="text-[#D97706]">[{aspectRatio}]</span>
                 </div>
                 <div className="grid grid-cols-4 gap-1.5">
-                  {(mode === 'video'
-                    ? (['16:9', '9:16'] as AspectRatio[])
-                    : (['1:1', '16:9', '9:16', '4:3', '3:2', '2:3', '4:5', '21:9'] as AspectRatio[])
-                  ).map((r) => (
+                  {(
+                    [
+                      { id: '16:9', label: '16:9', sub: 'LANDSCAPE', tag: mode === 'video' ? 'DEFAULT' : undefined },
+                      { id: '9:16', label: '9:16', sub: 'PORTRAIT', tag: mode === 'video' ? 'NATIVE' : undefined },
+                      { id: '1:1', label: '1:1', sub: 'SQUARE', tag: mode !== 'video' ? 'DEFAULT' : undefined },
+                      { id: '4:3', label: '4:3', sub: 'STANDARD' },
+                      { id: '21:9', label: '21:9', sub: 'CINEMA' },
+                      { id: '3:2', label: '3:2', sub: 'PHOTO' },
+                      { id: '2:3', label: '2:3', sub: 'POSTER' },
+                      { id: '4:5', label: '4:5', sub: 'SOCIAL' },
+                    ] as { id: AspectRatio; label: string; sub: string; tag?: string }[]
+                  ).map((item) => (
                     <button
-                      key={r}
-                      onClick={() => setAspectRatio(r)}
+                      key={item.id}
+                      type="button"
+                      onClick={() => setAspectRatio(item.id)}
                       className={cn(
-                        'py-1.5 text-center rounded-md border font-bold transition-all shadow-xs',
-                        aspectRatio === r
+                        'py-1.5 px-1 text-center rounded-md border font-bold transition-all shadow-xs flex flex-col items-center justify-center cursor-pointer',
+                        aspectRatio === item.id
                           ? 'border-[#D97706] bg-[#D97706]/20 font-black text-[#D97706]'
                           : theme === 'dark'
                             ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
                             : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
                       )}
                     >
-                      {r}
+                      <span className="text-[11px] leading-tight">{item.label}</span>
+                      <span className="text-[7.5px] font-mono tracking-tight opacity-70 mt-0.5">
+                        {item.tag || item.sub}
+                      </span>
                     </button>
                   ))}
                 </div>
+                {mode === 'video' && (
+                  <p className={cn('mt-1.5 text-[9px] leading-normal font-mono', theme === 'dark' ? 'text-stone-500' : 'text-stone-400')}>
+                    ⚡ Omni Flash Video: Natively outputs in 16:9 & 9:16, and formats 1:1, 4:3, 21:9, 3:2, 2:3, and 4:5 with cinematic composition framing.
+                  </p>
+                )}
               </div>
 
               {/* NUMBER OF OUTPUTS (DOCS: 1 TO 4 VARIATIONS) */}
@@ -6082,25 +6527,40 @@ export default function Page() {
                     )}
                   >
                     <span>(04 / 05) CAMERA TRAJECTORY</span>
+                    <span className="text-[#D97706] font-mono">[{cameraPreset ? 'DIRECTIVE ACTIVE' : 'NONE'}]</span>
                   </div>
                   <div className="space-y-1">
-                    {CAMERA_PRESETS.map((c) => (
-                      <button
-                        key={c.id}
-                        onClick={() => setCameraPreset(cameraPreset === c.value ? '' : c.value)}
-                        className={cn(
-                          'w-full text-left p-2 rounded-md border text-[11px] transition-all flex items-center justify-between shadow-xs',
-                          cameraPreset === c.value
-                            ? 'border-[#D97706] bg-[#D97706]/15 font-bold'
-                            : theme === 'dark'
-                              ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
-                              : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
-                        )}
-                      >
-                        <span className="truncate">{c.label}</span>
-                        {cameraPreset === c.value && <Check className="size-3 text-[#D97706]" />}
-                      </button>
-                    ))}
+                    {CAMERA_PRESETS.map((c) => {
+                      const isSelected = cameraPreset === c.value
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setCameraPreset(isSelected ? '' : c.value)}
+                          className={cn(
+                            'w-full text-left p-2 rounded-md border text-[11px] transition-all flex items-center justify-between shadow-xs cursor-pointer',
+                            isSelected
+                              ? 'border-[#D97706] bg-[#D97706]/15 font-bold text-[#D97706]'
+                              : theme === 'dark'
+                                ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
+                                : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
+                          )}
+                        >
+                          <div className="flex flex-col min-w-0 pr-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate">{c.label}</span>
+                              {c.id === 'none' && (
+                                <span className="text-[7.5px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                                  CLEAN PROMPT
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[8.5px] font-normal opacity-60 truncate mt-0.5">{c.desc}</span>
+                          </div>
+                          {isSelected && <Check className="size-3 text-[#D97706] shrink-0" />}
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
               ) : (
@@ -6157,25 +6617,40 @@ export default function Page() {
                     )}
                   >
                     <span>(05 / 05) ACOUSTICS & FOLEY</span>
+                    <span className="text-[#D97706] font-mono">[{audioMood ? 'DIRECTIVE ACTIVE' : 'NONE'}]</span>
                   </div>
                   <div className="space-y-1">
-                    {AUDIO_PRESETS.map((a) => (
-                      <button
-                        key={a.id}
-                        onClick={() => setAudioMood(audioMood === a.value ? '' : a.value)}
-                        className={cn(
-                          'w-full text-left p-2 rounded-md border text-[11px] transition-all flex items-center justify-between shadow-xs',
-                          audioMood === a.value
-                            ? 'border-[#D97706] bg-[#D97706]/15 font-bold'
-                            : theme === 'dark'
-                              ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
-                              : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
-                        )}
-                      >
-                        <span className="truncate">{a.label}</span>
-                        {audioMood === a.value && <Check className="size-3 text-[#D97706]" />}
-                      </button>
-                    ))}
+                    {AUDIO_PRESETS.map((a) => {
+                      const isSelected = audioMood === a.value
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => setAudioMood(isSelected ? '' : a.value)}
+                          className={cn(
+                            'w-full text-left p-2 rounded-md border text-[11px] transition-all flex items-center justify-between shadow-xs cursor-pointer',
+                            isSelected
+                              ? 'border-[#D97706] bg-[#D97706]/15 font-bold text-[#D97706]'
+                              : theme === 'dark'
+                                ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
+                                : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
+                          )}
+                        >
+                          <div className="flex flex-col min-w-0 pr-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate">{a.label}</span>
+                              {a.id === 'none' && (
+                                <span className="text-[7.5px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                                  CLEAN PROMPT
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[8.5px] font-normal opacity-60 truncate mt-0.5">{a.desc}</span>
+                          </div>
+                          {isSelected && <Check className="size-3 text-[#D97706] shrink-0" />}
+                        </button>
+                      )
+                    })}
                   </div>
 
                   {lastInteractionId && (
@@ -6410,7 +6885,7 @@ export default function Page() {
           }}
           className="pointer-events-none flex flex-col items-center animate-in fade-in zoom-in-95 duration-150"
         >
-          <div className="p-2 rounded-xl bg-stone-950/95 border border-yellow-500/50 shadow-2xl backdrop-blur-md flex flex-col items-center gap-1.5 w-44">
+          <div className="p-2 rounded-xl bg-stone-950 border border-white/20 flex flex-col items-center gap-1.5 w-44">
             <img
               src={hoveredTagPreview.url}
               alt={hoveredTagPreview.tag}

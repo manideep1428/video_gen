@@ -17,6 +17,7 @@ export async function POST(request: Request) {
     let tagParam = ''
     let projectIdParam: string | undefined = undefined
     let labelParam: string | undefined = undefined
+    let skipReferenceSync = false
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData()
@@ -33,6 +34,9 @@ export async function POST(request: Request) {
 
       fileName = file.name
       mimeType = file.type || 'application/octet-stream'
+      // The reference library saves the Convex row itself, with the project id it
+      // already knows. Letting this route write too would duplicate every reference.
+      skipReferenceSync = (formData.get('skipReferenceSync') as string) === 'true'
 
       const bytes = await file.arrayBuffer()
       buffer = Buffer.from(bytes)
@@ -45,6 +49,7 @@ export async function POST(request: Request) {
       tagParam = body.tag || ''
       projectIdParam = body.projectId || (chatId.startsWith('proj-') ? chatId : undefined)
       labelParam = body.label || undefined
+      skipReferenceSync = body.skipReferenceSync === true
 
       const rawDataUrl = body.dataUrl || ''
       if (!rawDataUrl) {
@@ -112,14 +117,18 @@ export async function POST(request: Request) {
     // 1. Primary path: Upload buffer directly to Bunny CDN storage (never written to local disk)
     try {
       const { uploadUploadedFile } = await import('@/lib/bunny-storage')
-      const uploaded = await uploadUploadedFile(new Uint8Array(buffer), fileName || safeName, mimeType)
+      const uploaded = await uploadUploadedFile(new Uint8Array(buffer), fileName || safeName, mimeType, {
+        projectId: projectIdParam,
+      })
       finalUrl = uploaded.url
       provider = 'bunny'
       bunnyPath = uploaded.path
 
-      // If tagged or chatId is 'references', save reference in Convex
+      // If tagged or chatId is 'references', save reference in Convex.
+      // Skipped when the caller owns the Convex write (reference library), otherwise
+      // every reference would be written twice.
       const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
-      if (convexUrl && finalTag && !isVideo) {
+      if (convexUrl && finalTag && !isVideo && !skipReferenceSync) {
         try {
           const client = new ConvexHttpClient(convexUrl)
           await client.mutation(api.references.saveBunny, {

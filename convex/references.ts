@@ -3,7 +3,7 @@ import type { Doc } from './_generated/dataModel'
 import { ConvexError, v } from 'convex/values'
 import { MAX_REFERENCE_BYTES, normalizeTag } from '../lib/reference-tags'
 
-const MAX_LABEL_LENGTH = 120
+const MAX_LABEL_LENGTH = 500
 const MAX_LOOKUP_TAGS = 50
 const MAX_LIBRARY_SIZE = 500
 

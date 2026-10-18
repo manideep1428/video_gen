@@ -66,7 +66,7 @@ export function TactileSwitch({
         'relative inline-flex shrink-0 items-center rounded-full transition-all duration-300 cursor-pointer focus:outline-none',
         isSm ? 'h-5 w-9 p-0.5' : isLg ? 'h-7 w-13 p-1' : 'h-6 w-11 p-0.5',
         checked
-          ? 'bg-gradient-to-r from-amber-500 to-amber-400 shadow-[0_0_14px_rgba(217,119,6,0.45)] border border-amber-300/40'
+          ? 'bg-amber-500 border border-amber-400/40'
           : 'bg-stone-800/80 hover:bg-stone-700/80 border border-white/10',
         className
       )}
@@ -77,7 +77,7 @@ export function TactileSwitch({
           isSm ? 'size-4' : isLg ? 'size-5' : 'size-5',
           checked
             ? isSm
-              ? 'translate-x-4 bg-stone-950 shadow-amber-900/40'
+              ? 'translate-x-4 bg-stone-950'
               : isLg
               ? 'translate-x-6 bg-stone-950'
               : 'translate-x-5 bg-stone-950'
@@ -174,7 +174,7 @@ export function SystemRulesModal({
           )}
         >
           <div className="flex items-center gap-3">
-            <div className="size-9 rounded-xl bg-gradient-to-br from-amber-500/20 to-amber-500/5 border border-amber-500/30 flex items-center justify-center text-amber-500 shadow-xs">
+            <div className="size-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-500">
               <Zap className="size-5 fill-amber-500" />
             </div>
             <div>
@@ -213,7 +213,7 @@ export function SystemRulesModal({
                 <span
                   className={cn(
                     'size-2 rounded-full transition-all',
-                    isEnabled ? 'bg-amber-400 animate-pulse shadow-[0_0_8px_#F59E0B]' : 'bg-stone-500'
+                    isEnabled ? 'bg-amber-400' : 'bg-stone-500'
                   )}
                 />
                 {isEnabled ? 'ACTIVE ON TOP' : 'RULE OFF'}
@@ -350,7 +350,7 @@ export function SystemRulesModal({
                   rows={3}
                   placeholder="Enter the master prompt instructions to prepend to every video and image generation..."
                   className={cn(
-                    'w-full p-3 rounded-lg border text-xs font-mono resize-y leading-relaxed outline-none focus:ring-1 focus:ring-amber-500',
+                    'w-full p-3 rounded-lg border text-xs font-mono resize-y leading-relaxed outline-none focus:border-amber-500',
                     theme === 'dark' ? 'bg-black/80 border-white/10 text-stone-200' : 'bg-white border-black/10 text-stone-900'
                   )}
                 />
@@ -438,7 +438,7 @@ export function SystemRulesModal({
                       className={cn(
                         'group relative p-3.5 rounded-xl border transition-all cursor-pointer flex flex-col justify-between shadow-xs',
                         isSelected
-                          ? 'border-amber-500 bg-amber-500/15 shadow-md shadow-amber-500/10'
+                          ? 'border-2 border-amber-500 bg-amber-500/15'
                           : theme === 'dark'
                           ? 'border-white/10 bg-[#141418] hover:border-white/25 hover:bg-[#181820]'
                           : 'border-black/10 bg-white hover:border-black/25 hover:bg-[#FAF8F5]'
@@ -506,7 +506,7 @@ export function SystemRulesModal({
                       className={cn(
                         'group p-3.5 rounded-xl border transition-all cursor-pointer flex flex-col justify-between shadow-xs',
                         isSelected
-                          ? 'border-amber-500 bg-amber-500/15 shadow-md shadow-amber-500/10'
+                          ? 'border-2 border-amber-500 bg-amber-500/15'
                           : theme === 'dark'
                           ? 'border-white/10 bg-[#141418] hover:border-white/25 hover:bg-[#181820]'
                           : 'border-black/10 bg-white hover:border-black/25 hover:bg-[#FAF8F5]'
@@ -572,7 +572,7 @@ export function SystemRulesModal({
                 onChange={(e) => onUpdateActivePromptText(e.target.value)}
                 rows={3}
                 className={cn(
-                  'w-full p-3 rounded-lg border text-xs font-mono resize-y leading-relaxed outline-none focus:ring-1 focus:ring-amber-500',
+                  'w-full p-3 rounded-lg border text-xs font-mono resize-y leading-relaxed outline-none focus:border-amber-500',
                   theme === 'dark' ? 'bg-black/80 border-amber-500/30 text-stone-200' : 'bg-white border-amber-500/30 text-stone-900'
                 )}
                 placeholder="Fine-tune the active system prompt..."

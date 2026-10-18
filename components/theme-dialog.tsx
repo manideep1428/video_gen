@@ -47,8 +47,8 @@ export function ThemeDialog({
         className={cn(
           'w-full max-w-lg rounded-2xl border p-6 shadow-2xl animate-in zoom-in-95 duration-150',
           isDark
-            ? 'border-white/15 bg-[#141418] text-white shadow-black/80'
-            : 'border-black/15 bg-white text-stone-900 shadow-xl'
+            ? 'border-white/15 bg-[#141418] text-white'
+            : 'border-black/15 bg-white text-stone-900'
         )}
       >
         {/* Header */}
@@ -95,7 +95,7 @@ export function ThemeDialog({
             className={cn(
               'group relative flex flex-col text-left p-4 rounded-xl border transition-all cursor-pointer text-xs',
               isDark
-                ? 'border-amber-500 bg-amber-500/10 ring-2 ring-amber-500/30'
+                ? 'border-2 border-amber-500 bg-amber-500/10'
                 : 'border-black/10 bg-stone-50 hover:border-black/25'
             )}
           >
@@ -145,7 +145,7 @@ export function ThemeDialog({
             className={cn(
               'group relative flex flex-col text-left p-4 rounded-xl border transition-all cursor-pointer text-xs',
               !isDark
-                ? 'border-amber-500 bg-amber-500/10 ring-2 ring-amber-500/30'
+                ? 'border-2 border-amber-500 bg-amber-500/10'
                 : 'border-white/10 bg-[#16161C] hover:border-white/25'
             )}
           >

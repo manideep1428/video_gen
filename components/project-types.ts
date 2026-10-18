@@ -867,13 +867,21 @@ export type LocalSavedChat = {
 
 const SAVED_CHATS_STORAGE_KEY = 'gemini_studio_saved_chats_v1'
 
-export function loadSavedChatsFromStorage(): LocalSavedChat[] {
+export function loadSavedChatsFromStorage(projectId?: string): LocalSavedChat[] {
   if (typeof window === 'undefined') return []
   try {
     const raw = localStorage.getItem(SAVED_CHATS_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed : []
+    if (!Array.isArray(parsed)) return []
+    const normalized: LocalSavedChat[] = parsed.map((c) => ({
+      ...c,
+      projectId: c.projectId || DEFAULT_PROJECTS[0].id,
+    }))
+    if (projectId) {
+      return normalized.filter((c) => c.projectId === projectId)
+    }
+    return normalized
   } catch {
     return []
   }

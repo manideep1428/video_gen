@@ -6,6 +6,9 @@ import {
   listAllBunnyFiles,
   listBunnyDirectory,
   bunnyPublicUrl,
+  deleteFromBunny,
+  bunnyPathFromPublicUrl,
+  normalizeBunnyPath,
   type BunnyObjectInfo,
 } from '@/lib/bunny-storage'
 import { normalizeTag } from '@/lib/reference-tags'
@@ -129,8 +132,13 @@ export async function GET(request: Request) {
       }
     })
 
-    // 4. Generated media in Bunny: gemini/generated/
-    const generatedFiles = allFiles.filter((f) => f.path.startsWith('gemini/generated/'))
+    // 4. Generated media in Bunny: gemini/generated/ plus the project-scoped
+    //    gemini/projects/<id>/generated/ namespace.
+    const projectUploadsPrefix = projectId && projectId !== 'all' ? `gemini/projects/${projectId}/` : null
+    const isGeneratedPath = (path: string) =>
+      path.startsWith('gemini/generated/') ||
+      (projectUploadsPrefix !== null && path.startsWith(`${projectUploadsPrefix}generated/`))
+    const generatedFiles = allFiles.filter((f) => isGeneratedPath(f.path))
     const generated = generatedFiles.map((f, idx) => {
       const isVid = f.name.endsWith('.mp4') || f.name.endsWith('.webm')
       return {
@@ -148,8 +156,12 @@ export async function GET(request: Request) {
       }
     })
 
-    // 5. User uploads in Bunny: gemini/uploads/
-    const uploadFiles = allFiles.filter((f) => f.path.startsWith('gemini/uploads/'))
+    // 5. User uploads in Bunny: gemini/uploads/ plus the project-scoped
+    //    gemini/projects/<id>/uploads/ namespace.
+    const isUploadPath = (path: string) =>
+      path.startsWith('gemini/uploads/') ||
+      (projectUploadsPrefix !== null && path.startsWith(`${projectUploadsPrefix}uploads/`))
+    const uploadFiles = allFiles.filter((f) => isUploadPath(f.path))
     const uploads = uploadFiles.map((f, idx) => {
       const isVid = f.name.endsWith('.mp4') || f.name.endsWith('.webm') || f.name.endsWith('.mov')
       return {
@@ -248,6 +260,92 @@ export async function POST(request: Request) {
     console.error('Failed to sync Bunny references to Convex:', err)
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Failed to sync Bunny references.' },
+      { status: 500 }
+    )
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const body = await request.json().catch(() => ({}))
+    const { url, path: rawPath, tag, projectId } = body
+    if (!url && !rawPath && !tag) {
+      return NextResponse.json({ error: 'url, path, or tag is required to delete.' }, { status: 400 })
+    }
+
+    const config = getBunnyStorageConfig()
+    let bunnyPath: string | null = null
+
+    if (rawPath && typeof rawPath === 'string') {
+      try {
+        bunnyPath = normalizeBunnyPath(rawPath)
+      } catch {
+        bunnyPath = null
+      }
+    }
+
+    if (!bunnyPath && url && typeof url === 'string') {
+      bunnyPath = bunnyPathFromPublicUrl(url, config)
+      if (!bunnyPath) {
+        try {
+          const parsed = new URL(url)
+          if (parsed.hostname.includes('b-cdn.net') || parsed.hostname.includes('bunnycdn.com')) {
+            const clean = parsed.pathname.replace(/^\/+/, '')
+            bunnyPath = normalizeBunnyPath(decodeURIComponent(clean))
+          }
+        } catch {}
+      }
+    }
+
+    let deletedBunny = false
+    let bunnyError: string | null = null
+    if (bunnyPath) {
+      try {
+        await deleteFromBunny(bunnyPath, { config })
+        deletedBunny = true
+      } catch (err: any) {
+        console.warn(`Bunny delete notice for path "${bunnyPath}":`, err?.message || err)
+        bunnyError = err instanceof Error ? err.message : String(err)
+      }
+    }
+
+    // Also remove Convex reference if tag or projectId is provided
+    let deletedConvex = false
+    const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
+    if (convexUrl && tag && typeof tag === 'string') {
+      try {
+        const cleanTag = normalizeTag(tag)
+        if (cleanTag) {
+          const client = new ConvexHttpClient(convexUrl)
+          const refs = await client.query(api.references.getByTags, {
+            tags: [cleanTag],
+            projectId: projectId || undefined,
+          })
+          if (Array.isArray(refs)) {
+            for (const r of refs) {
+              if (r?._id) {
+                await client.mutation(api.references.remove, { id: r._id as never })
+                deletedConvex = true
+              }
+            }
+          }
+        }
+      } catch (convexErr) {
+        console.warn('Convex reference cleanup notice on Bunny delete:', convexErr)
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      deletedBunny,
+      bunnyPath,
+      deletedConvex,
+      bunnyError,
+    })
+  } catch (err: any) {
+    console.error('Failed to process Bunny asset delete:', err)
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Failed to delete asset from Bunny storage.' },
       { status: 500 }
     )
   }

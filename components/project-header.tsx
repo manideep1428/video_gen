@@ -14,11 +14,12 @@ import {
   Plus,
   X,
   Search,
-  History,
   Sliders,
   FolderTree,
   RefreshCw,
   Cloud,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Project } from './project-types'
@@ -115,19 +116,34 @@ export function ProjectHeader({
           isDark ? 'border-white/10 bg-[#0E0E12]' : 'border-black/10 bg-white'
         )}
       >
-        {/* Left: Clean Studio Logo & Project Switcher */}
-        <div className="flex items-center gap-3">
-          {/* Logo */}
-          <div className="flex items-center gap-2">
-            <div className="size-7 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-black font-black text-xs shadow-xs">
-              <Sparkles className="size-4" />
-            </div>
-            <span className="font-extrabold text-sm tracking-tight hidden sm:inline">
-              Gemini Studio
-            </span>
-          </div>
+        {/* Left: Sidebar Toggle, Clean Studio Logo & Project Switcher */}
+        <div className="flex items-center gap-2 sm:gap-3">
+          {onToggleSidebar && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              className={cn(
+                'flex items-center justify-center size-8 rounded-lg border text-xs transition-colors cursor-pointer shrink-0',
+                isSidebarOpen
+                  ? isDark
+                    ? 'border-white/15 bg-white/10 text-white hover:bg-white/15'
+                    : 'border-black/15 bg-black/5 text-stone-900 hover:bg-black/10'
+                  : isDark
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
+                    : 'border-amber-600/40 bg-amber-100 text-amber-900 hover:bg-amber-200'
+              )}
+              title={isSidebarOpen ? 'Close sidebar (Ctrl+B)' : 'Open sidebar (Ctrl+B)'}
+              aria-label={isSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
+            >
+              {isSidebarOpen ? (
+                <PanelLeftClose className="size-4" />
+              ) : (
+                <PanelLeftOpen className="size-4" />
+              )}
+            </button>
+          )}
 
-          <div className={cn('h-4 w-px mx-0.5', isDark ? 'bg-white/10' : 'bg-black/10')} />
+
 
           {/* Project Switcher */}
           <div className="relative" ref={dropdownRef}>
@@ -420,31 +436,15 @@ export function ProjectHeader({
               )}
               title="Bunny CDN Storage (gemini-ideas) — Click to sync uploaded and generated assets"
             >
-              <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="size-2 rounded-full bg-emerald-500" />
               <span className="hidden sm:inline">Bunny CDN</span>
               <RefreshCw className={cn('size-3', isSyncingBunny && 'animate-spin')} />
             </button>
           )}
 
-          {onToggleSidebar && (
-            <button
-              type="button"
-              onClick={onToggleSidebar}
-              className={cn(
-                'p-2 rounded-lg border text-xs transition-colors',
-                isSidebarOpen
-                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-500'
-                  : isDark
-                    ? 'border-white/10 bg-[#16161C] text-stone-400 hover:text-white'
-                    : 'border-black/10 bg-white text-stone-600 hover:text-black'
-              )}
-              title="Sessions History"
-            >
-              <History className="size-4" />
-            </button>
-          )}
 
-          {onToggleParams && activeView === 'studio' && (
+
+          {onToggleParams && (
             <button
               type="button"
               onClick={onToggleParams}

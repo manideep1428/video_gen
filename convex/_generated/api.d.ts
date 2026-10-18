@@ -9,6 +9,7 @@
  */
 
 import type * as chats from "../chats.js";
+import type * as projects from "../projects.js";
 import type * as references from "../references.js";
 
 import type {
@@ -19,6 +20,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   chats: typeof chats;
+  projects: typeof projects;
   references: typeof references;
 }>;
 
