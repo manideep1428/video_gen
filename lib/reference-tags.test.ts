@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import {
   MAX_IMAGES_PER_REQUEST,
+  bindOmniExtendReferences,
   bindOmniReferencePrompt,
   extractTags,
   imageReferenceLabel,
   imageReferencePreamble,
+  inferMediaMimeType,
+  isVideoMedia,
   normalizeTag,
   planReferences,
   referenceLimit,
@@ -141,29 +144,50 @@ describe('bindOmniReferencePrompt', () => {
     expect(out).toContain('Use Image1 as the starting frame.')
   })
 
-  test('declares a primary video as the source video', () => {
+  test('declares a primary video as a reference video, not an edit source', () => {
     const out = bindOmniReferencePrompt('@XERATH_V1 enters.', refs, 'video')
-    expect(out.startsWith('[# Sources <VIDEO_0>@Video1] [# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2]')).toBe(true)
-    expect(out).toContain('Use Video1 as the source video.')
+    expect(out.startsWith('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2 <VIDEO_REF_0>@Video1]')).toBe(true)
+    expect(out).toContain('Use the given video (Video1) as a reference.')
+    expect(out).not.toContain('Use Video1 as the source video.')
   })
 
-  test('declares up to 3 reference videos as source videos', () => {
+  test('declares up to 3 reference videos with VIDEO_REF tags', () => {
     const out = bindOmniReferencePrompt('@XERATH_V1 merges scenes.', refs, 'video', '', 3)
-    expect(out.startsWith('[# Sources <VIDEO_0>@Video1 <VIDEO_1>@Video2 <VIDEO_2>@Video3] [# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2]')).toBe(true)
-    expect(out).toContain('Use Video1 through Video3 as the reference/source videos.')
+    expect(out.startsWith('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2 <VIDEO_REF_0>@Video1 <VIDEO_REF_1>@Video2 <VIDEO_REF_2>@Video3]')).toBe(true)
+    expect(out).toContain('Use the given videos (Video1 through Video3) as references.')
+    expect(out).toContain('Do not use them as a source for video editing.')
   })
 
   test('declares 3 videos + 2 direct images without convex tags correctly', () => {
     const out = bindOmniReferencePrompt('Merge these cinematic scenes.', [], 'video', '', 3, 2)
-    expect(out.startsWith('[# Sources <VIDEO_0>@Video1 <VIDEO_1>@Video2 <VIDEO_2>@Video3] [# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2]')).toBe(true)
-    expect(out).toContain('Use Video1 through Video3 as the reference/source videos.')
+    expect(out.startsWith('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2 <VIDEO_REF_0>@Video1 <VIDEO_REF_1>@Video2 <VIDEO_REF_2>@Video3]')).toBe(true)
+    expect(out).toContain('Use the given videos (Video1 through Video3) as references.')
     expect(out).toContain('Use Image1 through Image2 as visual and character references.')
+  })
+
+  test('keeps the Sources declaration for an explicit edit task', () => {
+    const out = bindOmniReferencePrompt('Make the sky blue.', [], 'video', '', 1, 0, 'edit')
+    expect(out.startsWith('[# Sources <VIDEO_0>@Video1]')).toBe(true)
+    expect(out).toContain('Use Video1 as the source video to edit.')
   })
 
   test('declares 2 direct images without videos as reference images in reference_to_video', () => {
     const out = bindOmniReferencePrompt('Morph the first into the second style.', [], 'image', '', 0, 2)
     expect(out.startsWith('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2]')).toBe(true)
     expect(out).toContain('Use Image1 through Image2 as visual and character references.')
+  })
+
+  test('declares a single direct image as a reference (not a start frame) in reference_to_video', () => {
+    const out = bindOmniReferencePrompt('Use this character look.', [], 'image', '', 0, 1, 'reference_to_video')
+    expect(out.startsWith('[# References <IMAGE_REF_0>@Image1]')).toBe(true)
+    expect(out).not.toContain('<FIRST_FRAME>')
+    expect(out).toContain('Use Image1 as visual reference <IMAGE_REF_0>')
+  })
+
+  test('keeps FIRST_FRAME for an explicit image_to_video start image', () => {
+    const out = bindOmniReferencePrompt('Animate this still.', [], 'image', '', 0, 1, 'image_to_video')
+    expect(out.startsWith('[# Sources <FIRST_FRAME>@Image1]')).toBe(true)
+    expect(out).toContain('Use Image1 as the starting frame.')
   })
 
   test('correctly offsets token indices in prompt when direct images and tagged references are combined', () => {
@@ -183,6 +207,149 @@ describe('bindOmniReferencePrompt', () => {
     const out = bindOmniReferencePrompt('<FIRST_FRAME> <LAST_FRAME> A looping waterfall.', [], 'image', '', 0, 1)
     expect(out.startsWith('[# Sources <FIRST_FRAME>@Image1 <LAST_FRAME>@Image1] ')).toBe(true)
     expect(out).toContain('Use this image as the first frame and the last frame.')
+  })
+
+  test('reuses one <IMAGE_REF> slot when two tags resolve to the same image', () => {
+    const out = bindOmniReferencePrompt(
+      '@XERATH_V1 meets @XERATH_V2.',
+      [
+        { tag: 'XERATH_V1', label: 'Emperor' },
+        { tag: 'XERATH_V2', duplicateOf: 'XERATH_V1' },
+      ],
+      'video',
+      '',
+      0,
+      0
+    )
+    // Only one image part is declared…
+    expect(out).toContain('[# References <IMAGE_REF_0>@Image1]')
+    expect(out).not.toContain('<IMAGE_REF_1>')
+    // …and both tags point at it.
+    expect(out).toContain('XERATH_V1 <IMAGE_REF_0>')
+    expect(out).toContain('XERATH_V2 <IMAGE_REF_0>')
+    expect(out).toContain('<IMAGE_REF_0> = XERATH_V2')
+  })
+
+  test('keeps interpolation frame slots separate from reference tokens when a 3rd image is present', () => {
+    const out = bindOmniReferencePrompt(
+      '@XERATH_V1 appears between the frames.',
+      [{ tag: 'XERATH_V1', label: 'Emperor' }],
+      'image',
+      '',
+      0,
+      3, // first + last frame + one extra direct image
+      'interpolate'
+    )
+    expect(out.startsWith('[# Sources <FIRST_FRAME>@Image1 <LAST_FRAME>@Image2] ')).toBe(true)
+    // The extra direct image takes <IMAGE_REF_0>@Image3; the tagged ref follows at <IMAGE_REF_1>@Image4.
+    expect(out).toContain('[# References <IMAGE_REF_0>@Image3 <IMAGE_REF_1>@Image4]')
+    expect(out).toContain('XERATH_V1 <IMAGE_REF_1>')
+  })
+})
+
+describe('bindOmniExtendReferences', () => {
+  const refs = [{ tag: 'XERATH_V1', label: 'Emperor' }, { tag: 'OFFICER_V1' }]
+
+  test('keeps a plain extend prompt and appends the source-clip directive', () => {
+    const out = bindOmniExtendReferences('Extend this video.', [], {
+      hasSourceVideo: true,
+      usesPreviousInteraction: false,
+    })
+    expect(out.startsWith('Extend this video.')).toBe(true)
+    expect(out).toContain('Use Video1 as the source video to extend.')
+    expect(out).toContain('Extend only that clip, continuing from its final frame')
+  })
+
+  test('still reports the measured clip length when there are no reference images', () => {
+    const out = bindOmniExtendReferences('Add drifting embers.', [], {
+      hasSourceVideo: true,
+      usesPreviousInteraction: false,
+      task: 'edit',
+      sourceSeconds: 8.24,
+    })
+    expect(out).toContain('Use Video1 as the source video to edit (8.2s, documented limit 10s).')
+    expect(out).toContain('Edit only that clip;')
+  })
+
+  test('binds a single reference at @Image1 even when the source video is present', () => {
+    const out = bindOmniExtendReferences('@XERATH_V1 walks into frame.', [refs[0]], {
+      hasSourceVideo: true,
+      usesPreviousInteraction: false,
+      task: 'extend',
+    })
+    expect(out.startsWith('[# Sources <VIDEO_0>@Video1] [# References <IMAGE_REF_0>@Image1]\n')).toBe(true)
+    expect(out).toContain('Reference bindings: <IMAGE_REF_0> = XERATH_V1 (Emperor).')
+    expect(out).toContain('XERATH_V1 <IMAGE_REF_0> walks into frame.')
+    expect(out).toContain('Use Video1 as the source video to extend.')
+    expect(out).toContain('Keep everything else the same.')
+  })
+
+  test('numbers multiple references consecutively from @Image1', () => {
+    const out = bindOmniExtendReferences('@XERATH_V1 meets @OFFICER_V1.', refs, {
+      hasSourceVideo: true,
+      usesPreviousInteraction: false,
+    })
+    expect(out).toContain('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2]')
+    expect(out).toContain('XERATH_V1 <IMAGE_REF_0> meets OFFICER_V1 <IMAGE_REF_1>.')
+    expect(out).toContain('<IMAGE_REF_0> = XERATH_V1 (Emperor); <IMAGE_REF_1> = OFFICER_V1')
+  })
+
+  test('offsets tagged references past any directly attached user images', () => {
+    const out = bindOmniExtendReferences('@XERATH_V1 enters.', [refs[0]], {
+      hasSourceVideo: true,
+      usesPreviousInteraction: false,
+      directImageCount: 1,
+    })
+    // Direct user image takes Image1; the tagged reference follows at Image2.
+    expect(out).toContain('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2]')
+    expect(out).toContain('Reference bindings: <IMAGE_REF_1> = XERATH_V1 (Emperor).')
+    expect(out).toContain('XERATH_V1 <IMAGE_REF_1> enters.')
+  })
+
+  test('declares the previous-turn video and starts references at Image1 when no video part is sent', () => {
+    const out = bindOmniExtendReferences('@XERATH_V1 enters.', [refs[0]], {
+      hasSourceVideo: false,
+      usesPreviousInteraction: true,
+      task: 'edit',
+    })
+    expect(out.startsWith('[# Sources <PREVIOUS_VIDEO>@Video1] [# References <IMAGE_REF_0>@Image1]\n')).toBe(true)
+    expect(out).toContain("Use Video1 (the previous turn's video) as the source video to edit.")
+  })
+
+  test('uses the supplied suffix (camera/audio directives) after the bound prompt', () => {
+    const out = bindOmniExtendReferences('Extend this video.', [], {
+      hasSourceVideo: true,
+      usesPreviousInteraction: false,
+      suffix: '. Camera: slow push',
+    })
+    expect(out).toContain('Extend this video.. Camera: slow push')
+  })
+
+  test('states the measured source length and documented limit in the prompt', () => {
+    const out = bindOmniExtendReferences('@XERATH_V1 enters.', [refs[0]], {
+      hasSourceVideo: true,
+      usesPreviousInteraction: false,
+      task: 'edit',
+      sourceSeconds: 8.24,
+    })
+    expect(out).toContain('Use Video1 as the source video to edit (8.2s, documented limit 10s).')
+    expect(out).toContain('Edit only that clip;')
+  })
+
+  test('shares one slot for duplicate images and keeps later numbering intact', () => {
+    const out = bindOmniExtendReferences(
+      '@XERATH_V1 meets @XERATH_V2 and @OFFICER_V1.',
+      [
+        { tag: 'XERATH_V1', label: 'Emperor' },
+        { tag: 'XERATH_V2', duplicateOf: 'XERATH_V1' },
+        { tag: 'OFFICER_V1' },
+      ],
+      { hasSourceVideo: true, usesPreviousInteraction: false, directImageCount: 1 }
+    )
+    // direct image = Image1, first unique ref = Image2, duplicate reuses it, next ref = Image3.
+    expect(out).toContain('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2 <IMAGE_REF_2>@Image3]')
+    expect(out).toContain('XERATH_V2 <IMAGE_REF_1>')
+    expect(out).toContain('OFFICER_V1 <IMAGE_REF_2>')
   })
 })
 
@@ -262,6 +429,45 @@ describe('resolveOmniTask', () => {
   })
 })
 
+describe('multiple attached image role mapping', () => {
+  test('the multi-image guidance keeps its sentence and adds the role-mapping note', () => {
+    const out = bindOmniReferencePrompt('A man in the bedroom.', [], 'image', '', 0, 2)
+    expect(out).toContain('Use Image1 through Image2 as visual and character references.')
+    expect(out).toContain('Match every person, object and location named in the prompt')
+    expect(out).toContain('Never invent or substitute a different person, place or environment')
+  })
+
+  test('attachment names surface in the mapping note; generic names do not', () => {
+    const out = bindOmniReferencePrompt('A man in the bedroom.', [], 'image', '', 0, 2, undefined, ['man.png', 'bedroom.png'])
+    expect(out).toContain('Image1 = "man"')
+    expect(out).toContain('Image2 = "bedroom"')
+
+    const generic = bindOmniReferencePrompt('A man in the bedroom.', [], 'image', '', 0, 2, undefined, [
+      'reference_asset.png',
+      'reference_asset2.png',
+    ])
+    expect(generic).toContain('Match every person, object and location named in the prompt')
+    expect(generic).not.toContain('Image1 = "')
+  })
+
+  test('the single direct image guidance is unchanged', () => {
+    const out = bindOmniReferencePrompt('Use this character look.', [], 'image', '', 0, 1, 'reference_to_video')
+    expect(out).toContain('Use Image1 as visual reference <IMAGE_REF_0> for character appearance')
+    expect(out).not.toContain('Match every person')
+  })
+
+  test('extend/edit binders include the role-mapping note for attached user images', () => {
+    const out = bindOmniExtendReferences('@XERATH_V1 enters.', [{ tag: 'XERATH_V1' }], {
+      hasSourceVideo: true,
+      usesPreviousInteraction: false,
+      directImageCount: 1,
+      directImageNames: ['bedroom.png'],
+    })
+    expect(out).toContain('Image1 = "bedroom"')
+    expect(out).toContain('Never invent or substitute a different person, place or environment')
+  })
+})
+
 describe('hyphenated and case-insensitive tags (e.g. bg-6)', () => {
   test('extracts @bg-6 and treats small and capital letters identically', () => {
     expect(extractTags('Shot of @bg-6 in sunset')).toEqual(['BG_6'])
@@ -313,3 +519,66 @@ describe('hyphenated and case-insensitive tags (e.g. bg-6)', () => {
     expect(planFromUnderscore.missing).toEqual([])
   })
 })
+
+describe('isVideoMedia and inferMediaMimeType', () => {
+  test('detects video URLs even when query strings or hash fragments are present', () => {
+    expect(isVideoMedia(undefined, 'https://cdn.example.com/clip.mp4?token=abc&expires=123')).toBe(true)
+    expect(isVideoMedia(undefined, 'https://cdn.example.com/clip.webm#t=0.5')).toBe(true)
+    expect(isVideoMedia(undefined, 'https://cdn.example.com/clip.mov?v=1')).toBe(true)
+    expect(isVideoMedia(undefined, 'https://cdn.example.com/photo.jpg?format=mp4')).toBe(false)
+    expect(isVideoMedia('Image', 'https://cdn.example.com/clip.mp4')).toBe(false)
+    expect(isVideoMedia('Video', 'https://cdn.example.com/file')).toBe(true)
+  })
+
+  test('infers accurate MIME types from data URLs, explicit types, and file extensions', () => {
+    expect(inferMediaMimeType('data:image/jpeg;base64,/9j/4AAQ', 'image/png', 'image/png')).toBe('image/jpeg')
+    expect(inferMediaMimeType('https://cdn.example.com/hero.webp?token=1', undefined, 'image/png')).toBe('image/webp')
+    expect(inferMediaMimeType('https://cdn.example.com/clip.webm?token=1', undefined, 'video/mp4')).toBe('video/webm')
+    expect(inferMediaMimeType('https://cdn.example.com/clip.mov', 'application/octet-stream', 'video/mp4')).toBe('video/quicktime')
+    expect(inferMediaMimeType('https://cdn.example.com/unknown', undefined, 'image/png')).toBe('image/png')
+  })
+
+  test('binds multiple direct reference images with explicit <IMAGE_REF_n> tokens, positional @ImageN mentions, and strips duplicate [# References] headers', () => {
+    const pastedPrompt =
+      '[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2]\n@Image1 and @Image2 [attach: Portrait] walk into the scene.'
+    expect(extractTags(pastedPrompt)).toEqual(['IMAGE1', 'IMAGE2'])
+
+    const out = bindOmniReferencePrompt(
+      pastedPrompt,
+      [],
+      'image',
+      '',
+      0,
+      2,
+      'reference_to_video',
+      ['cat.png', 'man.png']
+    )
+    // Never emits a duplicate [# References ...] header
+    expect(out.match(/\[#\s*References/g)?.length).toBe(1)
+    expect(out).not.toContain('[attach:')
+    // Positional @Image1 and @Image2 bind directly to <IMAGE_REF_0> and <IMAGE_REF_1>
+    expect(out).toContain('Image1 <IMAGE_REF_0> and Image2 <IMAGE_REF_1> walk into the scene.')
+    expect(out).toContain('Image1 = "cat" (<IMAGE_REF_0>)')
+    expect(out).toContain('Image2 = "man" (<IMAGE_REF_1>)')
+  })
+
+  test('binds plain-text character name when @TAG reference is passed without a leading @ in the scene body', () => {
+    const out = bindOmniReferencePrompt(
+      'Somasharma walks through the ancient temple courtyard.',
+      [
+        { tag: 'SOMASHARMA', label: 'Lead Character' },
+        { tag: 'ANCIENT_RUDRAGIRI', label: 'Temple' },
+      ],
+      null,
+      '',
+      0,
+      0,
+      'reference_to_video'
+    )
+    expect(out).toContain('[# References <IMAGE_REF_0>@Image1 <IMAGE_REF_1>@Image2]')
+    expect(out).toContain('Somasharma <IMAGE_REF_0> walks through the ancient temple courtyard.')
+    expect(out).toContain('Reference bindings: <IMAGE_REF_0> = SOMASHARMA (Lead Character); <IMAGE_REF_1> = ANCIENT_RUDRAGIRI (Temple).')
+  })
+})
+
+

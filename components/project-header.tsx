@@ -41,7 +41,7 @@ interface ProjectHeaderProps {
   videoCount: number
   referenceCount: number
   assetCount?: number
-  mode: 'image' | 'video' | 'chat'
+  mode?: 'image' | 'video' | 'chat' | 'agent'
   onToggleSidebar?: () => void
   isSidebarOpen?: boolean
   onToggleParams?: () => void

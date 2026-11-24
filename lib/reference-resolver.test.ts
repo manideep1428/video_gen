@@ -215,6 +215,66 @@ describe('resolveReferences with clientReferences and local project media', () =
     expect(result.missing).toEqual(['PROJ_B_TAG'])
     expect(result.references.length).toBe(0)
   })
+
+  test('ignores video URLs in clientReferences so scene videos never poison @TAG image resolution', async () => {
+    const result = await resolveReferences(['SCENE_H1'], {
+      limit: 5,
+      byteBudget: 20 * 1024 * 1024,
+      convexUrl: undefined,
+      projectId: 'proj-alpha',
+      clientReferences: [
+        {
+          tag: 'SCENE_H1',
+          url: 'https://cdn.example.com/projects/proj-alpha/videos/H1.mp4?token=123',
+          projectId: 'proj-alpha',
+          mimeType: 'video/mp4',
+        },
+      ],
+    })
+
+    expect(result.applied).toEqual([])
+    expect(result.missing).toEqual(['SCENE_H1'])
+    expect(result.references.length).toBe(0)
+  })
+
+  test('fetches remote Bunny CDN /uploads/ and /generated/ URLs via HTTP when not on local disk', async () => {
+    const sampleBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const urlStr = String(input)
+      if (urlStr.includes('gemini-ideas.b-cdn.net/gemini/uploads/')) {
+        return new Response(Buffer.from(sampleBase64, 'base64'), {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        })
+      }
+      return new Response('Not found', { status: 404 })
+    }) as typeof fetch
+
+    try {
+      const result = await resolveReferences(['ADITYA'], {
+        limit: 5,
+        byteBudget: 20 * 1024 * 1024,
+        convexUrl: undefined,
+        clientReferences: [
+          {
+            tag: 'ADITYA',
+            url: 'https://gemini-ideas.b-cdn.net/gemini/uploads/2026/11/05/1793857027726-aditya.png',
+            label: 'Aditya Character Sheet',
+            mimeType: 'image/png',
+          },
+        ],
+      })
+
+      expect(result.applied).toEqual(['ADITYA'])
+      expect(result.missing).toEqual([])
+      expect(result.references).toHaveLength(1)
+      expect(result.references[0].mimeType).toBe('image/png')
+      expect(result.references[0].data).toBe(sampleBase64)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })
 
 describe('project-scoped reference disk cache', () => {

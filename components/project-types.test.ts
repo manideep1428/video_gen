@@ -272,4 +272,28 @@ describe('project-types media storage & asset persistence', () => {
     expect(reloadedB.some((c) => c.chatId === 'legacy-chat-unscoped')).toBe(false)
     expect(reloadedB.some((c) => c.chatId === 'chat-proj-b-1')).toBe(true)
   })
+
+  test('starter projects preserve existing Episode 1 videos and include new Gemini Omni 1.2 Flash showcase videos', () => {
+    const earthRebornMedia = loadProjectMediaFromStorage('proj-earth-reborn')
+    const defaultStudioMedia = loadProjectMediaFromStorage('proj-default-studio')
+
+    // Existing Episode 1 Omni 1.1 videos remain intact
+    expect(earthRebornMedia.some((m) => m.id === 'bunny-video-S1-A' && m.modelId === 'gemini-omni-1.1-flash-preview')).toBe(true)
+    expect(earthRebornMedia.some((m) => m.id === 'bunny-video-S7-B' && m.modelId === 'gemini-omni-1.1-flash-preview')).toBe(true)
+
+    // New Gemini Omni 1.2 Flash showcase videos from the docs are present in both starter projects
+    const omni12ErIds = [
+      'omni-1-2-video-misty-mountains-er',
+      'omni-1-2-video-keyframe-interpolation-er',
+      'omni-1-2-video-scene-extension-base-er',
+      'omni-1-2-video-scene-extension-extended-er',
+      'omni-1-2-video-traveler-extension-er',
+    ]
+    for (const id of omni12ErIds) {
+      expect(earthRebornMedia.some((m) => m.id === id && m.modelId === 'gemini-omni-1.2-flash')).toBe(true)
+    }
+
+    expect(defaultStudioMedia.some((m) => m.id === 'omni-1-2-video-misty-mountains-ds' && m.modelId === 'gemini-omni-1.2-flash')).toBe(true)
+    expect(defaultStudioMedia.some((m) => m.id === 'omni-1-2-video-traveler-extension-ds' && m.modelId === 'gemini-omni-1.2-flash')).toBe(true)
+  })
 })

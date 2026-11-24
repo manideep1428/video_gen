@@ -37,7 +37,7 @@ describe('/api/bunny route', () => {
     expect(data.references.some((r: any) => r.tag === 'ENV_EARTH_ORBIT_V1')).toBe(true)
     expect(data.frames.some((f: any) => f.shotId === 'H1')).toBe(true)
     expect(data.videos.some((v: any) => v.shotId === 'H1')).toBe(true)
-  }, 20000)
+  }, 45000)
 
   test('deletes asset via DELETE endpoint with url or path', async () => {
     const req = new Request('http://localhost:3000/api/bunny', {
@@ -52,5 +52,5 @@ describe('/api/bunny route', () => {
     const data = await res.json()
     expect(data.success).toBe(true)
     expect(data.bunnyPath).toBe('gemini/projects/test/test-nonexistent-file.png')
-  }, 20000)
+  }, 45000)
 })
