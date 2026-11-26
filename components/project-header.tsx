@@ -125,8 +125,8 @@ export function ProjectHeader({
     <>
       <header
         className={cn(
-          'flex h-14 w-full shrink-0 items-center justify-between px-3 sm:px-6 border-b transition-colors select-none z-40',
-          isDark ? 'border-white/10 bg-[#0E0E12]' : 'border-black/10 bg-white'
+          'flex h-12 w-full shrink-0 items-center justify-between px-3 sm:px-4 border-b transition-colors select-none z-40 backdrop-blur-md',
+          isDark ? 'border-white/10 bg-[#0E0E12]/95' : 'border-black/10 bg-white/95'
         )}
       >
         {/* Left: Sidebar Toggle, Clean Studio Logo & Project Switcher */}
@@ -357,7 +357,7 @@ export function ProjectHeader({
               </div>
 
               {activeView === 'studio' && model && onSelectModel && (
-                <div className="hidden xl:flex items-center gap-1 shrink-0">
+                <div className="hidden lg:flex items-center gap-1 shrink-0">
                   {models
                     .filter((m) => m.mode === mode)
                     .map((m) => {
@@ -551,23 +551,6 @@ export function ProjectHeader({
             >
               <MessageSquarePlus className="size-3.5 shrink-0" />
               <span className="hidden xl:inline">+ New Chat</span>
-            </button>
-          )}
-
-          {onExplicitSaveChat && (
-            <button
-              type="button"
-              onClick={onExplicitSaveChat}
-              className={cn(
-                'flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border font-semibold transition-all shadow-xs cursor-pointer shrink-0',
-                isDark
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
-                  : 'border-emerald-500/40 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-              )}
-              title="Save current chat session to sidebar"
-            >
-              <BookmarkPlus className="size-3.5 shrink-0" />
-              <span className="hidden xl:inline">Save Chat</span>
             </button>
           )}
 

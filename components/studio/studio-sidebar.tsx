@@ -243,11 +243,11 @@ export function StudioSidebar({
                     if (!isRenaming) onSelectChat(c.chatId)
                   }}
                   className={cn(
-                    'group relative w-full flex items-center justify-between px-2.5 py-2 rounded-lg transition-colors cursor-pointer text-[13px]',
+                    'group relative w-full flex items-center justify-between px-2.5 py-2 rounded-lg transition-all cursor-pointer text-[13px]',
                     isActive
                       ? theme === 'dark'
-                        ? 'bg-[#202123] text-white font-medium'
-                        : 'bg-black/10 text-stone-950 font-medium'
+                        ? 'bg-[#202123] text-white font-medium border-l-2 border-amber-500 pl-2'
+                        : 'bg-black/10 text-stone-950 font-medium border-l-2 border-amber-500 pl-2'
                       : theme === 'dark'
                         ? 'text-[#ECECF1] hover:bg-[#1a1a1e] hover:text-white'
                         : 'text-stone-700 hover:bg-black/5 hover:text-black'

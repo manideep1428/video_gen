@@ -73,7 +73,6 @@ import {
   captureVideoLastFrame,
 } from '@/components/studio/studio-types'
 import { StudioSidebar } from '@/components/studio/studio-sidebar'
-import { StudioControlsBar } from '@/components/studio/studio-controls-bar'
 import {
   StudioEmptyHero,
   StudioLoadingCard,
@@ -3560,6 +3559,10 @@ export default function Page() {
                   mode={mode}
                   videoTask={videoTask}
                   videoResolution={videoResolution}
+                  videoDuration={videoDuration}
+                  imageSize={imageSize}
+                  aspectRatio={aspectRatio}
+                  outputCount={outputCount}
                   prompt={prompt}
                   setPrompt={setPrompt}
                   isLoading={isLoading}
@@ -3616,6 +3619,23 @@ export default function Page() {
                   onSourceVideoPaste={handleSourceVideoPaste}
                   onClearSourceVideo={clearSourceVideo}
                   onSetVideoTask={setVideoTask}
+                  onSetVideoResolution={(res) => {
+                    setVideoResolution(res)
+                    if (res !== '720p' && model.id !== 'gemini-omni-1.2-flash') {
+                      const omni12 = models.find((m) => m.id === 'gemini-omni-1.2-flash')
+                      if (omni12) setModel(omni12)
+                    }
+                  }}
+                  onSetVideoDuration={(dur) => {
+                    setVideoDuration(dur)
+                    if (Number.parseInt(dur, 10) > 10 && model.id !== 'gemini-omni-1.2-flash') {
+                      const omni12 = models.find((m) => m.id === 'gemini-omni-1.2-flash')
+                      if (omni12) setModel(omni12)
+                    }
+                  }}
+                  onSetImageSize={setImageSize}
+                  onSetAspectRatio={setAspectRatio}
+                  onSetOutputCount={setOutputCount}
                 />
               </div>
 

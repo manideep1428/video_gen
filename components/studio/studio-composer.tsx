@@ -25,10 +25,13 @@ import { cn } from '@/lib/utils'
 import {
   getReferenceTag,
   renderHighlightedPrompt,
+  type AspectRatio,
   type HoveredTagPreview,
+  type ImageSize,
   type MediaAttachment,
   type ModalMediaState,
   type Mode,
+  type OutputCount,
   type VideoResolution,
   type VideoTask,
 } from './studio-types'
@@ -38,6 +41,10 @@ export function StudioComposer({
   mode,
   videoTask,
   videoResolution,
+  videoDuration,
+  imageSize,
+  aspectRatio,
+  outputCount,
   prompt,
   setPrompt,
   isLoading,
@@ -94,11 +101,20 @@ export function StudioComposer({
   onSourceVideoPaste,
   onClearSourceVideo,
   onSetVideoTask,
+  onSetVideoResolution,
+  onSetVideoDuration,
+  onSetImageSize,
+  onSetAspectRatio,
+  onSetOutputCount,
 }: {
   theme: 'dark' | 'light'
   mode: Mode
   videoTask: VideoTask
   videoResolution: VideoResolution
+  videoDuration: string
+  imageSize: ImageSize
+  aspectRatio: AspectRatio
+  outputCount: OutputCount
   prompt: string
   setPrompt: (val: string) => void
   isLoading: boolean
@@ -155,6 +171,11 @@ export function StudioComposer({
   onSourceVideoPaste: (e: { clipboardData: DataTransfer | null; preventDefault: () => void }) => void
   onClearSourceVideo: () => void
   onSetVideoTask: React.Dispatch<React.SetStateAction<VideoTask>>
+  onSetVideoResolution: (res: VideoResolution) => void
+  onSetVideoDuration: (dur: string) => void
+  onSetImageSize: (sz: ImageSize) => void
+  onSetAspectRatio: (ar: AspectRatio) => void
+  onSetOutputCount: (cnt: OutputCount) => void
 }) {
   // Auto-resize textarea: compact 1-liner when empty, smoothly expands up to 220px on multi-line / large text
   useEffect(() => {
@@ -865,6 +886,142 @@ export function StudioComposer({
                   }}
                 />
               </div>
+
+              {/* Compact 1-Click Parameter Status Pills */}
+              {mode === 'video' && (
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  {videoTask !== 'edit' && videoTask !== 'extend' && (
+                    <button
+                      type="button"
+                      onClick={() => onSetAspectRatio(aspectRatio === '9:16' ? '16:9' : '9:16')}
+                      className={cn(
+                        'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border transition-all cursor-pointer shrink-0',
+                        theme === 'dark'
+                          ? 'border-amber-500/30 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20'
+                          : 'border-amber-500/40 bg-amber-50 text-amber-700 hover:bg-amber-100'
+                      )}
+                      title="Click to toggle 9:16 / 16:9 video format"
+                    >
+                      {aspectRatio}
+                    </button>
+                  )}
+                  {videoTask !== 'edit' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cycle =
+                          videoTask === 'interpolate' || videoTask === 'extend'
+                            ? ['5s', '8s', '10s', '3s']
+                            : ['5s', '8s', '10s', '12s', '15s', '3s']
+                        const idx = cycle.indexOf(videoDuration)
+                        const next = cycle[(idx + 1) % cycle.length]
+                        onSetVideoDuration(next)
+                      }}
+                      className={cn(
+                        'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border transition-all cursor-pointer shrink-0',
+                        theme === 'dark'
+                          ? 'border-white/10 bg-white/5 text-stone-300 hover:border-amber-500/40 hover:text-amber-400'
+                          : 'border-black/10 bg-black/5 text-stone-700 hover:border-amber-500/40 hover:text-amber-700'
+                      )}
+                      title="Click to cycle video time (or use slider in Settings)"
+                    >
+                      ⏱ {videoDuration.replace(/s$/i, '')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cycle: VideoResolution[] = ['720p', '1080p', '4k', '360p']
+                      const next = cycle[(cycle.indexOf(videoResolution) + 1) % cycle.length]
+                      onSetVideoResolution(next)
+                    }}
+                    className={cn(
+                      'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border transition-all cursor-pointer shrink-0',
+                      theme === 'dark'
+                        ? 'border-white/10 bg-white/5 text-stone-300 hover:border-amber-500/40 hover:text-amber-400'
+                        : 'border-black/10 bg-black/5 text-stone-700 hover:border-amber-500/40 hover:text-amber-700'
+                    )}
+                    title="Click to cycle video resolution"
+                  >
+                    {videoResolution}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = ((outputCount % 4) + 1) as OutputCount
+                      onSetOutputCount(next)
+                    }}
+                    className={cn(
+                      'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border transition-all cursor-pointer shrink-0',
+                      outputCount > 1
+                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-400'
+                        : theme === 'dark'
+                          ? 'border-white/10 bg-white/5 text-stone-400 hover:text-stone-200'
+                          : 'border-black/10 bg-black/5 text-stone-600 hover:text-stone-900'
+                    )}
+                    title="Click to cycle parallel video takes (1x–4x)"
+                  >
+                    {outputCount}x
+                  </button>
+                </div>
+              )}
+
+              {mode === 'image' && (
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cycle: AspectRatio[] = ['1:1', '9:16', '16:9', '4:5', '4:3', '21:9']
+                      const next = cycle[(cycle.indexOf(aspectRatio) + 1) % cycle.length]
+                      onSetAspectRatio(next)
+                    }}
+                    className={cn(
+                      'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border transition-all cursor-pointer shrink-0',
+                      theme === 'dark'
+                        ? 'border-white/10 bg-white/5 text-stone-300 hover:border-amber-500/40 hover:text-amber-400'
+                        : 'border-black/10 bg-black/5 text-stone-700 hover:border-amber-500/40 hover:text-amber-700'
+                    )}
+                    title="Click to cycle image aspect ratio"
+                  >
+                    {aspectRatio}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cycle: ImageSize[] = ['1K', '2K', '4K', '512px']
+                      const next = cycle[(cycle.indexOf(imageSize) + 1) % cycle.length]
+                      onSetImageSize(next)
+                    }}
+                    className={cn(
+                      'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border transition-all cursor-pointer shrink-0',
+                      theme === 'dark'
+                        ? 'border-white/10 bg-white/5 text-stone-300 hover:border-amber-500/40 hover:text-amber-400'
+                        : 'border-black/10 bg-black/5 text-stone-700 hover:border-amber-500/40 hover:text-amber-700'
+                    )}
+                    title="Click to cycle image resolution"
+                  >
+                    {imageSize}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = ((outputCount % 4) + 1) as OutputCount
+                      onSetOutputCount(next)
+                    }}
+                    className={cn(
+                      'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border transition-all cursor-pointer shrink-0',
+                      outputCount > 1
+                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-400'
+                        : theme === 'dark'
+                          ? 'border-white/10 bg-white/5 text-stone-400 hover:text-stone-200'
+                          : 'border-black/10 bg-black/5 text-stone-600 hover:text-stone-900'
+                    )}
+                    title="Click to cycle image variations (1x–4x)"
+                  >
+                    {outputCount}x
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -910,10 +1067,7 @@ export function StudioComposer({
             theme === 'dark' ? 'text-stone-400' : 'text-stone-500'
           )}
         >
-          <span>Enter to generate · Shift + Enter for new line</span>
-          <span className="font-mono text-[10px]" suppressHydrationWarning>
-            Session #{mounted && chatId !== 'session-init' ? chatId.slice(0, 8) : '--------'}
-          </span>
+
         </div>
       </div>
     </div>

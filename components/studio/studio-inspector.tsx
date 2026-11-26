@@ -1,6 +1,7 @@
 'use client'
 
-import { Check, Copy, PanelRightClose, Sliders, Sparkles, Workflow, Zap } from 'lucide-react'
+import { useState } from 'react'
+import { Check, ChevronDown, ChevronRight, Copy, PanelRightClose, Sliders, Sparkles, Workflow, Zap } from 'lucide-react'
 import { TactileSwitch } from '@/components/system-rules-modal'
 import { SYSTEM_RULE_PRESETS, type CustomRule } from '@/lib/system-presets'
 import { isVideoMedia, inferMediaMimeType, MAX_VIDEOS_PER_REQUEST } from '@/lib/reference-tags'
@@ -128,6 +129,18 @@ export function StudioInspector({
 }) {
   if (!isParamsOpen) return null
 
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({
+    engine: false,
+    resolution: true,
+    aspect: true,
+    outputs: true,
+    task: false,
+    camera: false,
+    style: false,
+  })
+  const toggleSection = (key: string) =>
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }))
+
   return (
     <>
       <div
@@ -138,14 +151,14 @@ export function StudioInspector({
       <aside
         className={cn(
           'flex shrink-0 flex-col border-l overflow-y-auto transition-colors duration-200',
-          'lg:relative fixed inset-y-0 right-0 z-50 h-full w-full max-w-sm sm:w-88 shadow-2xl lg:shadow-none',
+          'lg:relative fixed inset-y-0 right-0 z-50 h-full w-full max-w-sm sm:w-84 shadow-2xl lg:shadow-none',
           theme === 'dark' ? 'border-white/10 bg-[#101012]' : 'border-black/10 bg-[#EAE5DC]'
         )}
       >
         {/* Inspector Header */}
         <div
           className={cn(
-            'flex h-13 items-center justify-between px-4 border-b',
+            'flex h-12 items-center justify-between px-4 border-b shrink-0',
             theme === 'dark' ? 'border-white/10 bg-[#101012]' : 'border-black/10 bg-[#EAE5DC]'
           )}
         >
@@ -163,16 +176,42 @@ export function StudioInspector({
               PARAMETERS: {mode.toUpperCase()}
             </p>
           </div>
-          <button
-            onClick={onCloseParams}
-            className={cn(
-              'p-1 rounded-md transition-colors',
-              theme === 'dark' ? 'hover:bg-white/5 text-stone-300' : 'hover:bg-black/5 text-stone-700'
-            )}
-            title="Hide inspector"
-          >
-            <PanelRightClose className="size-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                const anyClosed = Object.values(openSections).some((v) => !v)
+                setOpenSections({
+                  engine: anyClosed,
+                  resolution: true,
+                  aspect: anyClosed,
+                  outputs: anyClosed,
+                  task: anyClosed,
+                  camera: anyClosed,
+                  style: anyClosed,
+                })
+              }}
+              className={cn(
+                'px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border transition-colors cursor-pointer',
+                theme === 'dark'
+                  ? 'border-white/10 bg-white/5 text-stone-400 hover:text-white'
+                  : 'border-black/10 bg-black/5 text-stone-600 hover:text-black'
+              )}
+              title="Expand or collapse all sections"
+            >
+              {Object.values(openSections).every(Boolean) ? 'COLLAPSE' : 'EXPAND ALL'}
+            </button>
+            <button
+              onClick={onCloseParams}
+              className={cn(
+                'p-1 rounded-md transition-colors cursor-pointer',
+                theme === 'dark' ? 'hover:bg-white/5 text-stone-300' : 'hover:bg-black/5 text-stone-700'
+              )}
+              title="Hide inspector"
+            >
+              <PanelRightClose className="size-4" />
+            </button>
+          </div>
         </div>
 
         <div className="p-4 space-y-5 font-mono text-xs">
@@ -417,47 +456,54 @@ export function StudioInspector({
 
           {/* (01) ENGINE SWITCHER */}
           <div>
-            <div
+            <button
+              type="button"
+              onClick={() => toggleSection('engine')}
               className={cn(
-                'flex items-center justify-between text-[10px] font-bold mb-1.5',
-                theme === 'dark' ? 'text-[#A8A29E]' : 'text-[#57534E]'
+                'w-full flex items-center justify-between text-[10px] font-bold mb-1.5 cursor-pointer select-none',
+                theme === 'dark' ? 'text-[#A8A29E] hover:text-white' : 'text-[#57534E] hover:text-black'
               )}
             >
-              <span>(01 / 05) MODEL ENGINE</span>
+              <span className="flex items-center gap-1">
+                {openSections.engine ? <ChevronDown className="size-3 text-[#D97706]" /> : <ChevronRight className="size-3 text-[#D97706]" />}
+                <span>(01 / 05) MODEL ENGINE</span>
+              </span>
               <span className="text-[#D97706]">[{model.code}]</span>
-            </div>
-            <div className="space-y-1">
-              {models.map((m) => {
-                const isSelected = model.id === m.id
-                return (
-                  <button
-                    key={`${m.id}-${m.mode}`}
-                    onClick={() => onSelectModel(m)}
-                    className={cn(
-                      'w-full text-left p-2.5 rounded-lg border transition-all shadow-xs',
-                      isSelected
-                        ? 'border-[#D97706] bg-[#D97706]/15'
-                        : theme === 'dark'
-                          ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
-                          : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
-                    )}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span
-                        className={cn(
-                          'font-display font-bold text-xs',
-                          theme === 'dark' ? 'text-[#F4F0E9]' : 'text-[#0A0A0A]'
-                        )}
-                      >
-                        {m.name}
-                      </span>
-                      <span className="text-[9px] uppercase text-[#D97706] font-bold">{m.mode}</span>
-                    </div>
-                    <div className="text-[9px] opacity-80 mt-0.5 line-clamp-1">{m.spec}</div>
-                  </button>
-                )
-              })}
-            </div>
+            </button>
+            {openSections.engine && (
+              <div className="space-y-1">
+                {models.map((m) => {
+                  const isSelected = model.id === m.id
+                  return (
+                    <button
+                      key={`${m.id}-${m.mode}`}
+                      onClick={() => onSelectModel(m)}
+                      className={cn(
+                        'w-full text-left p-2.5 rounded-lg border transition-all shadow-xs cursor-pointer',
+                        isSelected
+                          ? 'border-[#D97706] bg-[#D97706]/15'
+                          : theme === 'dark'
+                            ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
+                            : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
+                      )}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span
+                          className={cn(
+                            'font-display font-bold text-xs',
+                            theme === 'dark' ? 'text-[#F4F0E9]' : 'text-[#0A0A0A]'
+                          )}
+                        >
+                          {m.name}
+                        </span>
+                        <span className="text-[9px] uppercase text-[#D97706] font-bold">{m.mode}</span>
+                      </div>
+                      <div className="text-[9px] opacity-80 mt-0.5 line-clamp-1">{m.spec}</div>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
           {/* (02) RESOLUTION / CAPABILITIES */}
@@ -926,48 +972,55 @@ export function StudioInspector({
           {/* (04) CAMERA / THINKING */}
           {mode === 'video' ? (
             <div>
-              <div
+              <button
+                type="button"
+                onClick={() => toggleSection('camera')}
                 className={cn(
-                  'flex items-center justify-between text-[10px] font-bold mb-1.5',
-                  theme === 'dark' ? 'text-[#A8A29E]' : 'text-[#57534E]'
+                  'w-full flex items-center justify-between text-[10px] font-bold mb-1.5 cursor-pointer select-none',
+                  theme === 'dark' ? 'text-[#A8A29E] hover:text-white' : 'text-[#57534E] hover:text-black'
                 )}
               >
-                <span>(04 / 05) CAMERA TRAJECTORY</span>
+                <span className="flex items-center gap-1">
+                  {openSections.camera ? <ChevronDown className="size-3 text-[#D97706]" /> : <ChevronRight className="size-3 text-[#D97706]" />}
+                  <span>(04 / 05) CAMERA TRAJECTORY</span>
+                </span>
                 <span className="text-[#D97706] font-mono">[{cameraPreset ? 'DIRECTIVE ACTIVE' : 'NONE'}]</span>
-              </div>
-              <div className="space-y-1">
-                {CAMERA_PRESETS.map((c) => {
-                  const isSelected = cameraPreset === c.value
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setCameraPreset(isSelected ? '' : c.value)}
-                      className={cn(
-                        'w-full text-left p-2 rounded-md border text-[11px] transition-all flex items-center justify-between shadow-xs cursor-pointer',
-                        isSelected
-                          ? 'border-[#D97706] bg-[#D97706]/15 font-bold text-[#D97706]'
-                          : theme === 'dark'
-                            ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
-                            : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
-                      )}
-                    >
-                      <div className="flex flex-col min-w-0 pr-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate">{c.label}</span>
-                          {c.id === 'none' && (
-                            <span className="text-[7.5px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
-                              CLEAN PROMPT
-                            </span>
-                          )}
+              </button>
+              {openSections.camera && (
+                <div className="space-y-1">
+                  {CAMERA_PRESETS.map((c) => {
+                    const isSelected = cameraPreset === c.value
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setCameraPreset(isSelected ? '' : c.value)}
+                        className={cn(
+                          'w-full text-left p-2 rounded-md border text-[11px] transition-all flex items-center justify-between shadow-xs cursor-pointer',
+                          isSelected
+                            ? 'border-[#D97706] bg-[#D97706]/15 font-bold text-[#D97706]'
+                            : theme === 'dark'
+                              ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
+                              : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
+                        )}
+                      >
+                        <div className="flex flex-col min-w-0 pr-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate">{c.label}</span>
+                            {c.id === 'none' && (
+                              <span className="text-[7.5px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                                CLEAN PROMPT
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[8.5px] font-normal opacity-60 truncate mt-0.5">{c.desc}</span>
                         </div>
-                        <span className="text-[8.5px] font-normal opacity-60 truncate mt-0.5">{c.desc}</span>
-                      </div>
-                      {isSelected && <Check className="size-3 text-[#D97706] shrink-0" />}
-                    </button>
-                  )
-                })}
-              </div>
+                        {isSelected && <Check className="size-3 text-[#D97706] shrink-0" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
           ) : (
             <div>
@@ -984,7 +1037,7 @@ export function StudioInspector({
                 <button
                   onClick={() => setThinkingLevel('minimal')}
                   className={cn(
-                    'p-2.5 text-left rounded-lg border transition-all shadow-xs',
+                    'p-2.5 text-left rounded-lg border transition-all shadow-xs cursor-pointer',
                     thinkingLevel === 'minimal'
                       ? 'border-[#D97706] bg-[#D97706]/20 font-bold'
                       : theme === 'dark'
@@ -998,7 +1051,7 @@ export function StudioInspector({
                 <button
                   onClick={() => setThinkingLevel('high')}
                   className={cn(
-                    'p-2.5 text-left rounded-lg border transition-all shadow-xs',
+                    'p-2.5 text-left rounded-lg border transition-all shadow-xs cursor-pointer',
                     thinkingLevel === 'high'
                       ? 'border-[#D97706] bg-[#D97706]/20 font-bold'
                       : theme === 'dark'
@@ -1016,81 +1069,96 @@ export function StudioInspector({
           {/* (05) ACOUSTICS / STYLE */}
           {mode === 'video' ? (
             <div>
-              <div
+              <button
+                type="button"
+                onClick={() => toggleSection('style')}
                 className={cn(
-                  'flex items-center justify-between text-[10px] font-bold mb-1.5',
-                  theme === 'dark' ? 'text-[#A8A29E]' : 'text-[#57534E]'
+                  'w-full flex items-center justify-between text-[10px] font-bold mb-1.5 cursor-pointer select-none',
+                  theme === 'dark' ? 'text-[#A8A29E] hover:text-white' : 'text-[#57534E] hover:text-black'
                 )}
               >
-                <span>(05 / 05) ACOUSTICS & FOLEY</span>
+                <span className="flex items-center gap-1">
+                  {openSections.style ? <ChevronDown className="size-3 text-[#D97706]" /> : <ChevronRight className="size-3 text-[#D97706]" />}
+                  <span>(05 / 05) ACOUSTICS & FOLEY</span>
+                </span>
                 <span className="text-[#D97706] font-mono">[{audioMood ? 'DIRECTIVE ACTIVE' : 'NONE'}]</span>
-              </div>
-              <div className="space-y-1">
-                {AUDIO_PRESETS.map((a) => {
-                  const isSelected = audioMood === a.value
-                  return (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() => setAudioMood(isSelected ? '' : a.value)}
-                      className={cn(
-                        'w-full text-left p-2 rounded-md border text-[11px] transition-all flex items-center justify-between shadow-xs cursor-pointer',
-                        isSelected
-                          ? 'border-[#D97706] bg-[#D97706]/15 font-bold text-[#D97706]'
-                          : theme === 'dark'
-                            ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
-                            : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
-                      )}
-                    >
-                      <div className="flex flex-col min-w-0 pr-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate">{a.label}</span>
-                          {a.id === 'none' && (
-                            <span className="text-[7.5px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
-                              CLEAN PROMPT
-                            </span>
-                          )}
+              </button>
+              {openSections.style && (
+                <div className="space-y-1">
+                  {AUDIO_PRESETS.map((a) => {
+                    const isSelected = audioMood === a.value
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => setAudioMood(isSelected ? '' : a.value)}
+                        className={cn(
+                          'w-full text-left p-2 rounded-md border text-[11px] transition-all flex items-center justify-between shadow-xs cursor-pointer',
+                          isSelected
+                            ? 'border-[#D97706] bg-[#D97706]/15 font-bold text-[#D97706]'
+                            : theme === 'dark'
+                              ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
+                              : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
+                        )}
+                      >
+                        <div className="flex flex-col min-w-0 pr-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate">{a.label}</span>
+                            {a.id === 'none' && (
+                              <span className="text-[7.5px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                                CLEAN PROMPT
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[8.5px] font-normal opacity-60 truncate mt-0.5">{a.desc}</span>
                         </div>
-                        <span className="text-[8.5px] font-normal opacity-60 truncate mt-0.5">{a.desc}</span>
-                      </div>
-                      {isSelected && <Check className="size-3 text-[#D97706] shrink-0" />}
-                    </button>
-                  )
-                })}
-              </div>
+                        {isSelected && <Check className="size-3 text-[#D97706] shrink-0" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
           ) : mode === 'image' ? (
             <div>
-              <div
+              <button
+                type="button"
+                onClick={() => toggleSection('style')}
                 className={cn(
-                  'flex items-center justify-between text-[10px] font-bold mb-1.5',
-                  theme === 'dark' ? 'text-[#A8A29E]' : 'text-[#57534E]'
+                  'w-full flex items-center justify-between text-[10px] font-bold mb-1.5 cursor-pointer select-none',
+                  theme === 'dark' ? 'text-[#A8A29E] hover:text-white' : 'text-[#57534E] hover:text-black'
                 )}
               >
-                <span>(05 / 05) STYLE DIRECTIVE</span>
-              </div>
-              <div className="space-y-1">
-                {STYLE_PRESETS.map((s) => {
-                  const isSelected = selectedStyle === s.id
-                  return (
-                    <button
-                      key={s.id}
-                      onClick={() => setSelectedStyle(isSelected ? null : s.id)}
-                      className={cn(
-                        'w-full text-left p-2 rounded-md border text-[11px] transition-all flex items-center justify-between shadow-xs',
-                        isSelected
-                          ? 'border-[#D97706] bg-[#D97706]/15 font-bold'
-                          : theme === 'dark'
-                            ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
-                            : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
-                      )}
-                    >
-                      <span>{s.name}</span>
-                      {isSelected && <Check className="size-3 text-[#D97706]" />}
-                    </button>
-                  )
-                })}
-              </div>
+                <span className="flex items-center gap-1">
+                  {openSections.style ? <ChevronDown className="size-3 text-[#D97706]" /> : <ChevronRight className="size-3 text-[#D97706]" />}
+                  <span>(05 / 05) STYLE DIRECTIVE</span>
+                </span>
+                <span className="text-[#D97706] font-mono">[{selectedStyle || 'NONE'}]</span>
+              </button>
+              {openSections.style && (
+                <div className="space-y-1">
+                  {STYLE_PRESETS.map((s) => {
+                    const isSelected = selectedStyle === s.id
+                    return (
+                      <button
+                        key={s.id}
+                        onClick={() => setSelectedStyle(isSelected ? null : s.id)}
+                        className={cn(
+                          'w-full text-left p-2 rounded-md border text-[11px] transition-all flex items-center justify-between shadow-xs cursor-pointer',
+                          isSelected
+                            ? 'border-[#D97706] bg-[#D97706]/15 font-bold'
+                            : theme === 'dark'
+                              ? 'border-white/10 bg-[#141416] text-[#A8A29E] hover:bg-[#18181B] hover:text-[#F4F0E9]'
+                              : 'border-black/10 bg-white text-[#57534E] hover:bg-[#FAF8F5] hover:text-[#0A0A0A]'
+                        )}
+                      >
+                        <span>{s.name}</span>
+                        {isSelected && <Check className="size-3 text-[#D97706]" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
           ) : null}
 

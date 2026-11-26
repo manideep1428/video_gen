@@ -53,6 +53,107 @@ import {
   type VideoResolution,
 } from './studio-types'
 
+function renderInlineFormattedText(text: string, isDark: boolean) {
+  const tokens = text.split(/(\*\*[^*]+\*\*|@[A-Za-z][A-Za-z0-9_-]*|`[^`]+`)/g)
+  return tokens.map((tok, i) => {
+    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+      return (
+        <strong key={i} className={cn('font-bold', isDark ? 'text-white' : 'text-stone-950')}>
+          {tok.slice(2, -2)}
+        </strong>
+      )
+    }
+    if (tok.startsWith('@') && tok.length > 1) {
+      return (
+        <span
+          key={i}
+          className="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded text-[11px] font-mono font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30"
+        >
+          {tok}
+        </span>
+      )
+    }
+    if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
+      return (
+        <code
+          key={i}
+          className={cn(
+            'px-1.5 py-0.2 rounded font-mono text-xs',
+            isDark ? 'bg-white/10 text-amber-300' : 'bg-black/5 text-amber-700'
+          )}
+        >
+          {tok.slice(1, -1)}
+        </code>
+      )
+    }
+    return <span key={i}>{tok}</span>
+  })
+}
+
+function renderFormattedTextBlock(text: string, isDark: boolean) {
+  const lines = text.split('\n')
+  return (
+    <div className="space-y-1.5">
+      {lines.map((line, lIdx) => {
+        const trimmed = line.trim()
+        if (!trimmed) return <div key={lIdx} className="h-1.5" />
+        if (trimmed.startsWith('### ')) {
+          return (
+            <h4
+              key={lIdx}
+              className={cn(
+                'font-display font-bold text-xs uppercase tracking-wider pt-2 pb-0.5 flex items-center gap-1.5',
+                isDark ? 'text-amber-400' : 'text-amber-700'
+              )}
+            >
+              <span className="size-1.5 rounded-full bg-amber-500 shrink-0" />
+              <span>{renderInlineFormattedText(trimmed.slice(4), isDark)}</span>
+            </h4>
+          )
+        }
+        if (trimmed.startsWith('## ')) {
+          return (
+            <h3
+              key={lIdx}
+              className={cn(
+                'font-display font-extrabold text-sm pt-2.5 pb-0.5 border-b',
+                isDark ? 'text-white border-white/10' : 'text-stone-950 border-black/10'
+              )}
+            >
+              {renderInlineFormattedText(trimmed.slice(3), isDark)}
+            </h3>
+          )
+        }
+        if (trimmed.startsWith('# ')) {
+          return (
+            <h2
+              key={lIdx}
+              className={cn(
+                'font-display font-black text-base pt-2 pb-1 text-amber-500'
+              )}
+            >
+              {renderInlineFormattedText(trimmed.slice(2), isDark)}
+            </h2>
+          )
+        }
+        if (trimmed.startsWith('- ') || trimmed.startsWith('• ')) {
+          return (
+            <div key={lIdx} className="flex items-start gap-2 pl-1 text-sm leading-relaxed">
+              <span className="text-amber-500 font-bold select-none mt-0.5">•</span>
+              <span className="flex-1">{renderInlineFormattedText(trimmed.slice(2), isDark)}</span>
+            </div>
+          )
+        }
+        return (
+          <p key={lIdx} className="text-sm leading-relaxed">
+            {renderInlineFormattedText(line, isDark)}
+          </p>
+        )
+      })}
+    </div>
+  )
+}
+
 export function StudioEmptyHero({
   theme,
   projectName,
@@ -1006,6 +1107,24 @@ export function StudioMessageCard({
           <span className={cn('text-[11px] font-mono opacity-50', theme === 'dark' ? 'text-stone-400' : 'text-stone-600')}>
             {new Date(message.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </span>
+          {!message.mediaUrl && (!message.mediaUrls || message.mediaUrls.length === 0) && message.content && (
+            <button
+              type="button"
+              onClick={() => onCopyText(message.content, `assistant-text-${index}`)}
+              className={cn(
+                'flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono text-[10px] font-semibold transition-colors cursor-pointer',
+                isCopied === `assistant-text-${index}`
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                  : theme === 'dark'
+                    ? 'border-white/10 bg-white/5 text-stone-300 hover:text-amber-400 hover:border-amber-500/40'
+                    : 'border-black/10 bg-black/5 text-stone-700 hover:text-amber-700 hover:border-amber-500/40'
+              )}
+              title="Copy full response text"
+            >
+              {isCopied === `assistant-text-${index}` ? <Check className="size-3" /> : <Copy className="size-3" />}
+              <span>{isCopied === `assistant-text-${index}` ? 'COPIED' : 'COPY'}</span>
+            </button>
+          )}
           {message.mediaUrl && !isVideoMedia(message.mediaKind, message.mediaUrl) && (
             <>
               <button
@@ -1605,39 +1724,86 @@ export function StudioMessageCard({
             const isVideoPromptOutput =
               message.content.includes('SHOT SPECIFICATION') ||
               message.content.includes('video generation prompt') ||
-              message.content.includes('<FIRST_FRAME>')
+              message.content.includes('<FIRST_FRAME>') ||
+              /\b(#+\s*CLIP\s+\d+|OMNI FLASH MASTER PROMPT)\b/i.test(message.content)
+
+            // Split out fenced code blocks so each code/prompt block gets 1-click Copy + Render actions
+            const segments = message.content.split(/(```[\s\S]*?```)/g).filter(Boolean)
 
             return (
               <div className="space-y-3">
-                <div
-                  className={cn(
-                    'font-sans text-sm leading-relaxed whitespace-pre-wrap',
-                    theme === 'dark' ? 'text-[#F4F0E9]' : 'text-[#0A0A0A]'
-                  )}
-                >
-                  {message.content}
+                <div className={cn('font-sans space-y-3', theme === 'dark' ? 'text-[#F4F0E9]' : 'text-[#0A0A0A]')}>
+                  {segments.map((seg, segIdx) => {
+                    if (seg.startsWith('```') && seg.endsWith('```')) {
+                      const cleanBlock = seg
+                        .replace(/^```[a-zA-Z0-9_-]*\n?/, '')
+                        .replace(/\n?```$/, '')
+                        .trim()
+                      const copyKey = `block-${index}-${segIdx}`
+                      return (
+                        <div
+                          key={segIdx}
+                          className={cn(
+                            'rounded-xl border overflow-hidden shadow-xs',
+                            theme === 'dark' ? 'border-white/15 bg-black/50' : 'border-black/15 bg-stone-50'
+                          )}
+                        >
+                          <div
+                            className={cn(
+                              'flex items-center justify-between px-3 py-1.5 border-b text-[10px] font-mono',
+                              theme === 'dark' ? 'border-white/10 bg-white/5 text-stone-300' : 'border-black/10 bg-black/5 text-stone-700'
+                            )}
+                          >
+                            <span className="font-bold text-amber-500">SCENE / PROMPT BLOCK</span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onCopyText(cleanBlock, copyKey)}
+                                className="flex items-center gap-1 px-2 py-0.5 rounded border border-white/10 hover:border-amber-500/40 hover:text-amber-400 transition-colors cursor-pointer"
+                              >
+                                {isCopied === copyKey ? <Check className="size-2.5 text-emerald-400" /> : <Copy className="size-2.5" />}
+                                <span>{isCopied === copyKey ? 'COPIED' : 'COPY PROMPT'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onRenderVideoPromptInStudio(cleanBlock)}
+                                className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold transition-colors cursor-pointer"
+                              >
+                                <Video className="size-2.5" />
+                                <span>RENDER VIDEO</span>
+                              </button>
+                            </div>
+                          </div>
+                          <div className="p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap overflow-x-auto">
+                            {cleanBlock}
+                          </div>
+                        </div>
+                      )
+                    }
+                    return <div key={segIdx}>{renderFormattedTextBlock(seg, theme === 'dark')}</div>
+                  })}
                 </div>
 
                 {isVideoPromptOutput && (
                   <div
                     className={cn(
-                      'p-3.5 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs transition-all',
+                      'p-3 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs transition-all',
                       theme === 'dark' ? 'border-amber-500/40 bg-amber-500/10' : 'border-amber-500/40 bg-amber-50'
                     )}
                   >
                     <div className="flex items-start sm:items-center gap-3">
-                      <div className="size-9 rounded-lg bg-amber-500 text-stone-950 flex items-center justify-center shrink-0 font-bold shadow-xs">
-                        <Video className="size-5" />
+                      <div className="size-8 rounded-lg bg-amber-500 text-stone-950 flex items-center justify-center shrink-0 font-bold shadow-xs">
+                        <Video className="size-4" />
                       </div>
                       <div>
                         <div className="text-xs font-bold text-amber-500 flex items-center gap-1.5">
-                          <span>Render This Video in Gemini Omni</span>
+                          <span>Send Prompt to Gemini Omni Video Studio</span>
                           <span className="text-[9px] px-1.5 py-0.2 rounded font-mono bg-amber-500/20 text-amber-400 font-bold border border-amber-500/30">
                             OMNI-1.2
                           </span>
                         </div>
                         <div className={cn('text-[11px] mt-0.5', theme === 'dark' ? 'text-stone-300' : 'text-stone-600')}>
-                          Click to switch to Video Studio and synthesize the MP4 video!
+                          Load this scene specification directly into the Video composer.
                         </div>
                       </div>
                     </div>
@@ -1648,9 +1814,9 @@ export function StudioMessageCard({
                         const promptToUse = match ? match[1].trim() : message.content.trim()
                         onRenderVideoPromptInStudio(promptToUse)
                       }}
-                      className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs flex items-center gap-1.5 shrink-0 shadow-xs transition-all cursor-pointer active:scale-95"
+                      className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs flex items-center gap-1.5 shrink-0 shadow-xs transition-all cursor-pointer active:scale-95"
                     >
-                      <Sparkles className="size-4" />
+                      <Sparkles className="size-3.5" />
                       <span>Render in Video Studio</span>
                     </button>
                   </div>
