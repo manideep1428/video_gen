@@ -401,24 +401,6 @@ describe('/api/chat reference tags — Gemini Omni video', () => {
     expect(payload.input[2].text).toContain('Use the given video (Video1) as a reference.')
     expect(payload.input[2].text).toContain('Use Image1 as visual reference <IMAGE_REF_0> for character appearance, face identity, clothing, and styling.')
   })
-
-  test('automatically routes to Gemini Omni video model when video attachment is present in agent mode', async () => {
-    interactionCreateCalls.length = 0
-    generateContentCalls.length = 0
-    const res = await post({
-      prompt: 'Modify this video scene',
-      mode: 'agent',
-      model: 'gemini-3.8-flash-agent',
-      attachments: [
-        { name: 'scene.mp4', kind: 'Video', mimeType: 'video/mp4', dataUrl: 'data:video/mp4;base64,VkEx' },
-      ],
-    })
-    expect(res.status).toBe(200)
-    expect(interactionCreateCalls).toHaveLength(1)
-    const payload = interactionCreateCalls[0]
-    expect(payload.model).toBe('gemini-omni-1.1-flash-preview')
-    expect(payload.response_format?.type).toBe('video')
-  })
 })
 
 describe('/api/chat credentials segregation (video JSON vs image API key)', () => {
@@ -942,116 +924,6 @@ describe('/api/chat credentials segregation (video JSON vs image API key)', () =
     expect(fallbackPayload.input[0].type).toBe('image')
     expect(fallbackPayload.input[1].text).toContain('Synthesize video starting from this keyframe with the following visual modification: add fireworks in the night sky.')
   })
-
-  test('Agent Interactions API: executes agent interaction with observable steps & server-side chaining', async () => {
-    interactionsCreateImpl = async (payload: any) => {
-      return {
-        id: 'interaction-agent-turn-2',
-        status: 'completed',
-        output_text: 'Deep research synthesis complete with findings.',
-        previous_interaction_id: payload.previous_interaction_id,
-        steps: [
-          { type: 'thought', thought: 'Analyzing research queries and synthesis requirements.' },
-          { type: 'google_search_call', query: 'Gemini Interactions API documentation 2026' },
-          { type: 'google_search_result', results: [{ title: 'Interactions API Docs', url: 'https://ai.google.dev' }] },
-          { type: 'model_output', content: [{ parts: [{ text: 'Deep research synthesis complete with findings.' }] }] },
-        ],
-        usage: { total_tokens: 1420 },
-      }
-    }
-
-    const res = await post({
-      prompt: 'Synthesize the latest findings on autonomous agents',
-      mode: 'agent',
-      model: 'deep-research-preview-04-2026',
-      previousInteractionId: 'interaction-agent-turn-1',
-    })
-
-    expect(res.status).toBe(200)
-    const json = await res.json()
-    expect(json.mode).toBe('agent')
-    expect(json.isAgent).toBe(true)
-    expect(json.text).toContain('Deep research synthesis complete')
-    expect(json.interactionId).toBe('interaction-agent-turn-2')
-    expect(json.previousInteractionId).toBe('interaction-agent-turn-1')
-    expect(json.serverStateCached).toBe(true)
-    expect(json.steps.length).toBe(4)
-    expect(json.steps[0].title).toBe('Model Reasoning / Thought')
-    expect(json.steps[1].title).toBe('Google Search Query')
-
-    // Verify client initialization used Vertex AI Service Account JSON (client_secrets.json)
-    const agentClientOptions = constructorCalls[constructorCalls.length - 1]
-    expect(agentClientOptions.vertexai).toBe(true)
-    expect(agentClientOptions.project).toBeDefined()
-    expect(agentClientOptions.apiKey).toBeUndefined()
-
-    // Verify payload sent to interactions.create
-    const lastCall = interactionCreateCalls[interactionCreateCalls.length - 1]
-    expect(lastCall.agent).toBe('deep-research-preview-04-2026')
-    expect(lastCall.previous_interaction_id).toBe('interaction-agent-turn-1')
-    expect(lastCall.store).toBe(true)
-  })
-
-  test('Agent Interactions API: auto-falls back to gemini-3.8-flash if preview agent returns 404', async () => {
-    let attempts = 0
-    interactionsCreateImpl = async (payload: any) => {
-      attempts++
-      if (attempts === 1 && payload.agent) {
-        throw new Error('404 NOT_FOUND: Agent deep-research-preview-04-2026 is not provisioned for this project tier')
-      }
-      return {
-        id: 'interaction-fallback-turn',
-        status: 'completed',
-        output_text: 'Standard model response via Interactions API.',
-        steps: [{ type: 'thought', thought: 'Fallback reasoning.' }],
-      }
-    }
-
-    const res = await post({
-      prompt: 'Execute coding task',
-      mode: 'agent',
-      model: 'deep-research-preview-04-2026',
-    })
-
-    expect(res.status).toBe(200)
-    const json = await res.json()
-    expect(json.mode).toBe('agent')
-    expect(json.text).toContain('Standard model response via Interactions API.')
-    expect(attempts).toBe(2)
-    const fallbackCall = interactionCreateCalls[interactionCreateCalls.length - 1]
-    expect(fallbackCall.model).toBe('gemini-3.8-flash')
-    expect(fallbackCall.agent).toBeUndefined()
-  })
-
-  test('Agent Interactions API: multimodal inputs are correctly formatted as typed parts array and not role/parts', async () => {
-    interactionsCreateImpl = async () => ({
-      id: 'interaction-multimodal-agent',
-      status: 'completed',
-      output_text: 'Analyzed multimodal document and prompt.',
-      steps: [{ type: 'thought', thought: 'Multi-part examination.' }],
-    })
-
-    const res = await post({
-      prompt: 'Analyze this design reference',
-      mode: 'agent',
-      model: 'gemini-3.8-flash-agent',
-      attachments: [{
-        name: 'test_image.png',
-        mimeType: 'image/png',
-        dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-      }],
-    })
-
-    expect(res.status).toBe(200)
-    const lastCall = interactionCreateCalls[interactionCreateCalls.length - 1]
-    expect(Array.isArray(lastCall.input)).toBe(true)
-    expect(lastCall.input[0].type).toBe('image')
-    expect(lastCall.input[0].data).toBeDefined()
-    expect(lastCall.input[0].parts).toBeUndefined()
-    expect(lastCall.input[1].type).toBe('text')
-    expect(lastCall.input[1].text).toContain('Analyze this design reference')
-    expect(lastCall.model).toBe('gemini-3.8-flash')
-  })
 })
 
 describe('Gemini Omni video hardening: reference dedupe, parallel takes, fallbacks', () => {
@@ -1376,11 +1248,40 @@ describe('Gemini Omni video hardening: reference dedupe, parallel takes, fallbac
     expect(res.status).toBe(200)
     const data = await res.json()
     expect(data.duration).toBe('15s')
+    expect(data.aspectRatio).toBe('9:16')
     const payload = interactionCreateCalls[0]
     expect(payload.model).toBe('gemini-omni-1.2-flash')
+    expect(payload.background).toBe(true)
     expect(payload.response_format?.duration).toBe('15s')
+    expect(payload.response_format?.aspect_ratio).toBe('9:16')
     // Videos from 11s to 15s support at most 1 reference video
     expect(payload.input.filter((p: any) => p.type === 'video')).toHaveLength(1)
+  })
+
+  test('12s and 15s durations automatically upgrade legacy gemini-omni-1.1-flash-preview to gemini-omni-1.2-flash and default video aspectRatio to 9:16', async () => {
+    for (const requestedDuration of ['12s', '15s']) {
+      interactionCreateCalls.length = 0
+      const res = await post({
+        prompt: 'A vertical 3D animated scene in a college hallway.',
+        mode: 'video',
+        model: 'gemini-omni-1.1-flash-preview',
+        task: 'text_to_video',
+        duration: requestedDuration,
+      })
+
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.model).toBe('gemini-omni-1.2-flash')
+      expect(data.duration).toBe(requestedDuration)
+      expect(data.aspectRatio).toBe('9:16')
+      expect(data.nativeAspectRatio).toBe('9:16')
+
+      const payload = interactionCreateCalls[0]
+      expect(payload.model).toBe('gemini-omni-1.2-flash')
+      expect(payload.background).toBe(true)
+      expect(payload.response_format?.duration).toBe(requestedDuration)
+      expect(payload.response_format?.aspect_ratio).toBe('9:16')
+    }
   })
 
   test('preserves accurate MIME types (image/jpeg, image/webp, video/webm) and inline dataUrl when uploadUrl is a remote Bunny /uploads/ URL', async () => {

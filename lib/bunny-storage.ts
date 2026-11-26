@@ -283,12 +283,16 @@ export async function listAllBunnyFiles(
   const allFiles: BunnyObjectInfo[] = []
   async function crawl(dir: string) {
     const entries = await listBunnyDirectory(dir, options)
+    const subdirs: string[] = []
     for (const entry of entries) {
       if (entry.isDirectory) {
-        await crawl(entry.path)
+        subdirs.push(entry.path)
       } else {
         allFiles.push(entry)
       }
+    }
+    if (subdirs.length > 0) {
+      await Promise.all(subdirs.map((sub) => crawl(sub)))
     }
   }
   await crawl(prefix)

@@ -49,12 +49,31 @@ function validateImage(bytes: Uint8Array, contentType: string) {
   }
 }
 
+let cachedLocalReferences: {
+  items: {
+    tag: string
+    url: string
+    label: string
+    fileName: string
+    mimeType: string
+    size: number
+  }[]
+  expiresAt: number
+} | null = null
+
 /**
  * List local reference files in public/ref/ so the UI can detect them as ready
  * and point them to chat.
  */
 export async function GET() {
   try {
+    if (cachedLocalReferences && cachedLocalReferences.expiresAt > Date.now()) {
+      return NextResponse.json({
+        success: true,
+        localReferences: cachedLocalReferences.items,
+      })
+    }
+
     const publicRefDir = path.resolve(process.cwd(), 'public', 'ref')
     const localReferences: {
       tag: string
@@ -85,6 +104,11 @@ export async function GET() {
           size: stat.size,
         })
       }
+    }
+
+    cachedLocalReferences = {
+      items: localReferences,
+      expiresAt: Date.now() + 10_000,
     }
 
     return NextResponse.json({

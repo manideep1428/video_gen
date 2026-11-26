@@ -1,21 +1,10 @@
-import { GoogleGenAI } from '@google/genai'
-import { writeFileSync, existsSync, mkdirSync, readFileSync } from 'fs'
-import path from 'path'
 import { NextResponse } from 'next/server'
-import {
-  bunnyPathFromPublicUrl,
-  downloadFromBunny,
-  getBunnyStorageConfig,
-  uploadGeneratedImage,
-  uploadGeneratedVideo,
-} from '@/lib/bunny-storage'
 import {
   extractLastFrameFromBase64Video,
   extractFirstFrameFromBase64Video,
   probeVideoDurationFromBase64Video,
   hasMp4AudioTrack,
   stripAudioFromBase64Video,
-  restoreAudioFromBase64Video,
 } from '@/lib/video-frames'
 import {
   MAX_SOURCE_VIDEO_SECONDS,
@@ -45,219 +34,27 @@ import {
 } from '@/lib/reference-tags'
 import { parseGenAiError } from '@/lib/genai-error'
 import { buildPromptWithSystemRule } from '@/lib/system-presets'
+import {
+  getVideoAiClient,
+  getImageAiClient,
+  isImageApiKeyServiceBlocked,
+  setImageApiKeyServiceBlocked,
+  persistGeneratedVideo,
+  persistGeneratedImage,
+  extractOmniVideoMedia,
+  extractOmniText,
+  buildContinuationPrompt,
+  isPositionalDirectTag,
+  hashString,
+  loadAttachmentBase64Async,
+  parseReferenceTags,
+  base64ByteLength,
+  referenceReport,
+  referenceLookupError,
+  isApiKeyServiceBlocked,
+} from '@/lib/chat-route-helpers'
 
-export const maxDuration = 120
-
-// Service Account credentials locator (strictly used for video generation via Vertex AI)
-function getServiceAccountPath(): string | null {
-  const envPath =
-    process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS
-  if (envPath) {
-    const candidate = path.isAbsolute(envPath) ? envPath : path.join(process.cwd(), envPath)
-    if (existsSync(candidate)) return candidate
-  }
-  const rootClientSecrets = path.join(process.cwd(), 'client_secrets.json')
-  if (existsSync(rootClientSecrets)) return rootClientSecrets
-
-  const rootServiceAccount = path.join(process.cwd(), 'service_account.json')
-  if (existsSync(rootServiceAccount)) return rootServiceAccount
-
-  return null
-}
-
-const defaultApiKey =
-  process.env.GOOGLE_API_KEY ||
-  process.env.GOOGLE_CLOUD_API_KEY
-let imageApiKeyServiceBlocked = false
-
-// Vertex AI client (Gemini Omni Flash Video) - strictly authenticated via Service Account JSON file (client_secrets.json)
-function getVideoAiClient() {
-  const resolvedSecretsPath = getServiceAccountPath()
-  if (!resolvedSecretsPath) {
-    throw new Error(
-      'Service account JSON file (client_secrets.json) not found. Video generation requires Google Cloud Service Account credentials.'
-    )
-  }
-
-  let serviceAccountProjectId = 'project-a43845aa-9649-47b8-b6f'
-  try {
-    const secrets = JSON.parse(readFileSync(resolvedSecretsPath, 'utf8'))
-    if (secrets.project_id) {
-      serviceAccountProjectId = secrets.project_id
-    }
-  } catch (err) {
-    console.warn('Could not parse service account JSON file:', err)
-  }
-
-  return new GoogleGenAI({
-    vertexai: true,
-    project: serviceAccountProjectId,
-    location: 'global',
-    googleAuthOptions: {
-      keyFilename: resolvedSecretsPath,
-    },
-  })
-}
-
-// Image client (Gemini Nano Banana 2.1) - strictly uses API key only (never client_secrets.json / service account)
-function getImageAiClient() {
-  const key =
-    process.env.GOOGLE_CLOUD_API_KEY ||
-    process.env.GOOGLE_API_KEY ||
-    defaultApiKey
-
-  if (!key) {
-    throw new Error(
-      'Google API key is required for image generation. Please configure GOOGLE_CLOUD_API_KEY or GOOGLE_API_KEY in .env.local.'
-    )
-  }
-
-  return new GoogleGenAI({
-    apiKey: key,
-    vertexai: true,
-    httpOptions: {
-      headers: { 'x-goog-api-client': 'vertex-agent-studio-getcode/1' },
-    },
-  })
-}
-
-
-async function persistGeneratedVideo(bytes: Buffer, projectId?: string): Promise<{
-  url: string
-  provider: 'bunny' | 'local'
-  bunnyPath?: string
-  warning?: string
-}> {
-  let localUrl = ''
-  try {
-    const genDir = path.join(process.cwd(), 'public', 'generated')
-    if (!existsSync(genDir)) mkdirSync(genDir, { recursive: true })
-    const filename = `omni-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.mp4`
-    writeFileSync(path.join(genDir, filename), bytes)
-    localUrl = `/generated/${filename}`
-  } catch (err) {
-    console.warn('Local video backup notice:', err)
-  }
-
-  try {
-    const uploaded = await uploadGeneratedVideo(new Uint8Array(bytes), 'video/mp4', { projectId })
-    return { url: uploaded.url, provider: 'bunny', bunnyPath: uploaded.path }
-  } catch (error) {
-    console.error('Bunny generated-video upload failed; saved locally instead:', error)
-    return {
-      url: localUrl || `/generated/omni-fallback.mp4`,
-      provider: 'local',
-      warning: error instanceof Error ? `Bunny unavailable: ${error.message}` : 'Bunny unavailable; video saved locally.',
-    }
-  }
-}
-
-async function extractOmniVideoMedia(
-  interaction: any,
-  projectId?: string,
-  restoreAudioSourceBase64?: string
-): Promise<{ url: string; provider: 'bunny' | 'local'; bunnyPath?: string } | undefined> {
-  if (interaction?.output_video?.data) {
-    let videoBytes: Buffer = Buffer.from(interaction.output_video.data, 'base64')
-    if (restoreAudioSourceBase64 && typeof restoreAudioFromBase64Video === 'function') {
-      videoBytes = await restoreAudioFromBase64Video(videoBytes, restoreAudioSourceBase64)
-    }
-    return await persistGeneratedVideo(videoBytes, projectId)
-  }
-  if (interaction?.output_video?.uri) {
-    return { url: interaction.output_video.uri, provider: 'local' }
-  }
-
-  if (interaction?.steps) {
-    for (const step of interaction.steps) {
-      if (step.type === 'model_output' && step.content) {
-        for (const part of step.content) {
-          if (part.type === 'video') {
-            if (part.data) {
-              let videoBytes: Buffer = Buffer.from(part.data, 'base64')
-              if (restoreAudioSourceBase64 && typeof restoreAudioFromBase64Video === 'function') {
-                videoBytes = await restoreAudioFromBase64Video(videoBytes, restoreAudioSourceBase64)
-              }
-              return await persistGeneratedVideo(videoBytes, projectId)
-            }
-            if (part.uri) {
-              return { url: part.uri, provider: 'local' }
-            }
-          }
-        }
-      }
-    }
-  }
-  return undefined
-}
-
-function extractOmniText(interaction: any): string {
-  let generatedText = interaction?.output_text || ''
-  if (Array.isArray(interaction?.outputs)) {
-    for (const out of interaction.outputs) {
-      if (out?.type === 'text' && out.text && !generatedText.includes(out.text)) {
-        generatedText = (generatedText ? generatedText + '\n\n' : '') + out.text
-      }
-    }
-  }
-  if (Array.isArray(interaction?.steps)) {
-    for (const step of interaction.steps) {
-      if (step?.content && Array.isArray(step.content)) {
-        for (const part of step.content) {
-          if (part?.type === 'text' && part.text && !generatedText.includes(part.text)) {
-            generatedText = (generatedText ? generatedText + '\n\n' : '') + part.text
-          }
-        }
-      }
-    }
-  }
-  return generatedText
-}
-
-/**
- * Sanitizes prompt for image_to_video fallback when Google Omni rejects speech edits on video extend/edit.
- * Strips extend/edit command prefixes that would otherwise confuse image_to_video task,
- * and formats a clean visual continuation directive.
- */
-function buildContinuationPrompt(
-  prompt: string,
-  mode: 'extend' | 'edit',
-  directives = ''
-): string {
-  let cleaned = prompt
-    // Strip default extend prefixes
-    .replace(/^Extend this video:\s*/i, '')
-    .replace(/^Extend this scene:\s*/i, '')
-    .replace(/^Continue the video:\s*/i, '')
-    .replace(/^Extend:\s*/i, '')
-    // Strip default edit prefixes
-    .replace(/^Keep everything else the same,\s*but\s*/i, '')
-    .replace(/^Edit this video:\s*/i, '')
-    .replace(/^Modify this video:\s*/i, '')
-    .trim()
-
-  if (mode === 'extend') {
-    const action = cleaned || 'continue the scene seamlessly with natural cinematic motion'
-    return `Continuing seamlessly from this final keyframe: ${action}${directives || ''}`
-  } else {
-    const action = cleaned || 'apply seamless cinematic visual enhancements while preserving scene motion'
-    return `Synthesize video starting from this keyframe with the following visual modification: ${action}${directives || ''}`
-  }
-}
-
-function isPositionalDirectTag(tag: string, directImgCount: number, directVidCount = 0): boolean {
-  const mImg = tag.match(/^IMAGE_?(\d+)$/i)
-  if (mImg) {
-    const idx = Number.parseInt(mImg[1], 10)
-    return idx >= 1 && idx <= directImgCount
-  }
-  const mVid = tag.match(/^VIDEO_?(\d+)$/i)
-  if (mVid) {
-    const idx = Number.parseInt(mVid[1], 10)
-    return idx >= 1 && idx <= directVidCount
-  }
-  return false
-}
+export const maxDuration = 300
 
 export async function POST(request: Request) {
   try {
@@ -277,36 +74,28 @@ export async function POST(request: Request) {
     const rawMode =
       body.mode === 'video'
         ? 'video'
-        : body.mode === 'agent'
-          ? 'agent'
-          : body.mode === 'chat'
-            ? 'chat'
-            : 'image'
+        : body.mode === 'chat'
+          ? 'chat'
+          : 'image'
     const modelParam = typeof body.model === 'string' ? body.model : ''
     // Interpolation requests must always be routed to the Omni video pipeline, even if the
     // client sends no video attachment (the two frames are images).
     const isInterpolationRequest = body.task === 'interpolate'
 
-    const isAgentRequest =
-      !hasVideoAttachment &&
-      (rawMode === 'agent' ||
-        modelParam.includes('deep-research') ||
-        modelParam.includes('antigravity') ||
-        modelParam.includes('argon'))
-
     // Strict mode determination:
-    // Video attachments cannot be rendered by conversational chat or static image models.
-    // If a video attachment is present, or if video mode/omni model requested -> strictly route to Gemini Omni video!
-    const mode: 'image' | 'video' | 'chat' | 'agent' =
-      rawMode === 'video' || modelParam.includes('omni') || hasVideoAttachment || isInterpolationRequest
-        ? 'video'
-        : isAgentRequest
-          ? 'agent'
-          : rawMode === 'chat' || modelParam.includes('3.8-flash')
+    // If explicitly in chat mode with gemini-4-neon, keep chat mode even when a video is attached
+    // so Gemini 4 Neon can inspect video frames and answer questions about the video.
+    const isNeonChatRequest = rawMode === 'chat' && modelParam === 'gemini-4-neon'
+    const mode: 'image' | 'video' | 'chat' =
+      isNeonChatRequest
+        ? 'chat'
+        : rawMode === 'video' || modelParam.includes('omni') || hasVideoAttachment || isInterpolationRequest
+          ? 'video'
+          : rawMode === 'chat' || modelParam.includes('3.8-flash') || modelParam.includes('neon')
             ? 'chat'
             : 'image'
 
-    const aspectRatio = typeof body.aspectRatio === 'string' ? body.aspectRatio : mode === 'video' ? '16:9' : '1:1'
+    const aspectRatio = typeof body.aspectRatio === 'string' ? body.aspectRatio : mode === 'video' ? '9:16' : '1:1'
     const videoResolution = typeof body.resolution === 'string' ? body.resolution : '720p'
     const rawVideoTask = typeof body.task === 'string' ? body.task : undefined
     const isPromptExplicitEdit =
@@ -331,10 +120,9 @@ export async function POST(request: Request) {
     const systemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt.trim() : ''
     const rawPreviousInteractionId = typeof body.previousInteractionId === 'string' ? body.previousInteractionId : ''
     // Safety guard: previousInteractionId is only honored for video when videoTask is explicitly 'extend' or 'edit'.
-    // For agent & chat interactions, previousInteractionId represents the server-side conversation state turn.
     const isChainedVideoTask = videoTask === 'extend' || videoTask === 'edit'
     const previousInteractionId =
-      mode === 'agent' || mode === 'chat'
+      mode === 'chat'
         ? rawPreviousInteractionId
         : isChainedVideoTask
           ? rawPreviousInteractionId
@@ -356,289 +144,34 @@ export async function POST(request: Request) {
     }
 
     // ==========================================
-    // 0. AGENT / INTERACTIONS API PIPELINE
-    // Universal interface for autonomous agents and Gemini models (GA June 2026)
-    // Features: Unified endpoint for agents & models, optional server-side conversation state
-    // via previous_interaction_id, observable execution steps, background execution.
-    // ==========================================
-    if (mode === 'agent') {
-      const isAgentEndpoint = [
-        'deep-research-preview-04-2026',
-        'deep-research-max-preview-04-2026',
-        'antigravity-preview-09-2026',
-      ].includes(modelParam)
-
-      // Load all attached direct media (images, videos, json, documents)
-      const loadedDirectParts: { data: string; mimeType: string; name?: string }[] = []
-      let totalDirectBytes = 0
-      for (const a of rawAttachments) {
-        const data = await loadAttachmentBase64Async(a)
-        if (data) {
-          loadedDirectParts.push({
-            data,
-            mimeType: a?.mimeType || 'image/png',
-            name: a?.name,
-          })
-          totalDirectBytes += base64ByteLength(data)
-        }
-      }
-
-      // Auto-resolve @TAG references from Convex / client project media
-      let refs: ReferenceResolution
-      try {
-        refs = await resolveReferences(referenceTags, {
-          limit: Math.max(0, referenceLimit('agent', null) - loadedDirectParts.length),
-          byteBudget: MAX_INLINE_REQUEST_BYTES - totalDirectBytes,
-          clientReferences,
-          projectId,
-        })
-      } catch (refErr) {
-        return referenceLookupError(refErr, modelParam || 'agent')
-      }
-
-      try {
-        let promptWithRefs = prompt
-        if (refs.references.length > 0) {
-          const refSummary = refs.references.map((r) => `@${r.tag}`).join(', ')
-          promptWithRefs = `[System: The user included project reference images: ${refSummary}. Analyze and reference them as needed in your response.]\n\n${prompt}`
-        }
-        if (systemPrompt) {
-          promptWithRefs = buildPromptWithSystemRule(promptWithRefs, systemPrompt)
-        }
-
-        const effectiveModelOrAgent =
-          modelParam === 'gemini-3.8-flash-agent' ? 'gemini-3.8-flash' : modelParam || 'gemini-3.8-flash'
-
-        // Construct input for Interactions API: string if text only, or array of typed parts if multimodal
-        let inputPayload: any = promptWithRefs
-        if (loadedDirectParts.length > 0 || refs.references.length > 0) {
-          const parts: any[] = []
-          for (let i = 0; i < loadedDirectParts.length; i++) {
-            const part = loadedDirectParts[i]
-            parts.push({
-              type: part.mimeType.startsWith('image/') ? 'image' : 'document',
-              data: part.data,
-              mime_type: part.mimeType,
-            })
-          }
-          for (const reference of refs.references) {
-            parts.push({
-              type: 'image',
-              data: reference.data,
-              mime_type: reference.mimeType,
-            })
-          }
-          parts.push({
-            type: 'text',
-            text: promptWithRefs,
-          })
-          inputPayload = parts
-        }
-
-        // Build create interaction payload
-        const interactionPayload: any = {
-          input: inputPayload,
-          store: body.store !== false,
-        }
-
-        if (previousInteractionId) {
-          interactionPayload.previous_interaction_id = previousInteractionId
-        }
-
-        if (body.background === true) {
-          interactionPayload.background = true
-        }
-
-        if (isAgentEndpoint) {
-          interactionPayload.agent = effectiveModelOrAgent
-        } else {
-          interactionPayload.model = effectiveModelOrAgent
-          if (systemPrompt) {
-            interactionPayload.system_instruction = systemPrompt
-          }
-          if (thinkingLevel) {
-            interactionPayload.generation_config = {
-              thinking_level: thinkingLevel,
-            }
-          }
-        }
-
-        // USER REQUIREMENT: Strictly use the client JSON service account (client_secrets.json) for agent models
-        const executeAgentInteractionsCall = async (payloadToUse: any) => {
-          const vertexClient = getVideoAiClient()
-          return await vertexClient.interactions.create(payloadToUse)
-        }
-
-        let interaction: any = null
-        let usedModelOrAgent = modelParam || 'gemini-3.8-flash'
-        try {
-          interaction = await executeAgentInteractionsCall(interactionPayload)
-        } catch (callErr: any) {
-          const errMsg = callErr instanceof Error ? callErr.message : String(callErr)
-          if (
-            isAgentEndpoint &&
-            (errMsg.includes('404') ||
-              errMsg.includes('not found') ||
-              errMsg.includes('NOT_FOUND') ||
-              errMsg.includes('400') ||
-              errMsg.includes('INVALID_ARGUMENT'))
-          ) {
-            console.warn(`Agent ${modelParam} returned error (${errMsg}); falling back to gemini-3.8-flash via Interactions API...`)
-            const fallbackPayload = { ...interactionPayload, model: 'gemini-3.8-flash' }
-            delete fallbackPayload.agent
-            usedModelOrAgent = 'gemini-3.8-flash'
-            interaction = await executeAgentInteractionsCall(fallbackPayload)
-          } else {
-            throw callErr
-          }
-        }
-
-        // Poll if interaction is async / in_progress
-        if (
-          interaction &&
-          (interaction.status === 'in_progress' || interaction.status === 'pending') &&
-          interaction.id
-        ) {
-          let attempts = 0
-          const maxAttempts = body.background ? 60 : 25
-          const activeClient = getVideoAiClient()
-          while (
-            interaction &&
-            (interaction.status === 'in_progress' || interaction.status === 'pending') &&
-            attempts < maxAttempts
-          ) {
-            await new Promise((r) => setTimeout(r, 1500))
-            attempts++
-            try {
-              if (activeClient?.interactions?.get) {
-                interaction = await activeClient.interactions.get(interaction.id)
-              }
-            } catch (pollErr) {
-              console.warn(`Polling notice for agent interaction ${interaction.id}:`, pollErr)
-            }
-          }
-        }
-
-        // Extract response text and execution steps
-        let replyText = interaction?.output_text || ''
-        const rawSteps: any[] = Array.isArray(interaction?.steps) ? interaction.steps : []
-        const steps: any[] = []
-
-        for (const step of rawSteps) {
-          const stepType = step?.type || 'step'
-          let title = 'Execution Step'
-          let detail = ''
-
-          if (stepType === 'thought') {
-            title = 'Model Reasoning / Thought'
-            if (Array.isArray(step.summary)) {
-              detail = step.summary.map((s: any) => s.text || s.content || '').join('\n')
-            } else if (typeof step.thought === 'string') {
-              detail = step.thought
-            }
-          } else if (stepType === 'google_search_call' || stepType === 'search_call') {
-            title = 'Google Search Query'
-            detail = step.query || (step.args ? JSON.stringify(step.args) : '')
-          } else if (stepType === 'google_search_result' || stepType === 'search_result') {
-            title = 'Web Grounding Sources'
-            detail = Array.isArray(step.results)
-              ? step.results.map((r: any) => `• ${r.title || r.url}: ${r.snippet || ''}`).join('\n')
-              : JSON.stringify(step.result || step)
-          } else if (stepType === 'code_execution_call') {
-            title = 'Code Execution'
-            detail = step.code || (step.args ? JSON.stringify(step.args) : '')
-          } else if (stepType === 'code_execution_result') {
-            title = 'Execution Output'
-            detail = step.output || (step.result ? JSON.stringify(step.result) : '')
-          } else if (stepType === 'function_call') {
-            title = `Tool Call: ${step.name || 'function'}`
-            detail = JSON.stringify(step.args || {}, null, 2)
-          } else if (stepType === 'function_result') {
-            title = `Tool Result: ${step.name || 'function'}`
-            detail = typeof step.response === 'string' ? step.response : JSON.stringify(step.response || {}, null, 2)
-          } else if (stepType === 'model_output') {
-            title = 'Model Output'
-            if (!replyText && step.content) {
-              const contentList = Array.isArray(step.content) ? step.content : [step.content]
-              for (const c of contentList) {
-                if (c?.parts) {
-                  replyText = c.parts.map((p: any) => p.text || '').filter(Boolean).join('\n')
-                } else if (typeof c?.text === 'string') {
-                  replyText = c.text
-                }
-              }
-            }
-          }
-
-          steps.push({
-            type: stepType,
-            title,
-            detail: detail || undefined,
-            raw: step,
-          })
-        }
-
-        if (!replyText && steps.length > 0) {
-          const lastOutputStep = steps.slice().reverse().find((s) => s.type === 'model_output')
-          if (lastOutputStep?.detail) replyText = lastOutputStep.detail
-        }
-
-        if (!replyText && interaction?.id) {
-          replyText = `Agent interaction completed (ID: ${interaction.id}).`
-        }
-
-        return NextResponse.json({
-          text: replyText || 'No text output returned from Agent.',
-          model: usedModelOrAgent,
-          mode: 'agent',
-          isAgent: true,
-          interactionId: interaction?.id,
-          previousInteractionId: interaction?.previous_interaction_id || previousInteractionId || undefined,
-          steps,
-          usage: interaction?.usage,
-          serverStateCached: Boolean(previousInteractionId),
-          status: interaction?.status || 'completed',
-          systemPrompt: systemPrompt || undefined,
-          ...referenceReport(refs),
-        })
-      } catch (err: any) {
-        console.error('Agent Interactions API pipeline error:', err)
-        const parsed = parseGenAiError(err)
-        const errorStatus = parsed.status && parsed.status >= 400 && parsed.status < 600 ? parsed.status : 500
-        return NextResponse.json(
-          {
-            error: parsed.message,
-            statusCode: errorStatus,
-            actionHint: parsed.actionHint,
-            actionUrl: parsed.actionUrl,
-            details: parsed.details,
-            isError: true,
-            mode: 'agent',
-            model: modelParam || 'agent',
-            ...referenceReport(refs),
-          },
-          { status: errorStatus }
-        )
-      }
-    }
-
-    // ==========================================
     // 0. CHAT / MULTIMODAL REASONING PIPELINE
-    // Gemini 3.8 Flash (`gemini-3.8-flash`)
-    // Supports 1M token context, multimodal reference auto-binding, and direct attachments
+    // Gemini 4 Neon (`gemini-4-neon`) & Gemini 3.8 Flash (`gemini-3.8-flash`)
+    // Strictly uses the Vertex AI service account JSON file (`client_secrets.json`)
+    // Supports 1M maxOutputTokens, HIGH thinkingConfig, safetySettings OFF, video/image/file Q&A, and @TAG references
     // ==========================================
     if (mode === 'chat') {
-      const chatModel = 'gemini-3.8-flash'
+      const requestedChatModel =
+        modelParam === 'gemini-3.8-flash' ? 'gemini-3.8-flash' : 'gemini-4-neon'
 
-      // Load all attached direct media (images, videos, json, documents)
-      const loadedDirectParts: { data: string; mimeType: string; name?: string }[] = []
+      // Load all attached direct media (images, videos, gs:// URIs, json, documents)
+      const loadedDirectParts: { data?: string; fileUri?: string; mimeType: string; name?: string }[] = []
       let totalDirectBytes = 0
       for (const a of rawAttachments) {
+        const rawUrl = typeof a?.uploadUrl === 'string' && a.uploadUrl ? a.uploadUrl : typeof a?.dataUrl === 'string' ? a.dataUrl : ''
+        const resolvedMime = inferMediaMimeType(rawUrl || a?.name, a?.mimeType, 'image/png')
+        if (rawUrl.startsWith('gs://')) {
+          loadedDirectParts.push({
+            fileUri: rawUrl,
+            mimeType: resolvedMime,
+            name: a?.name,
+          })
+          continue
+        }
         const data = await loadAttachmentBase64Async(a)
         if (data) {
           loadedDirectParts.push({
             data,
-            mimeType: a?.mimeType || 'image/png',
+            mimeType: resolvedMime,
             name: a?.name,
           })
           totalDirectBytes += base64ByteLength(data)
@@ -655,33 +188,52 @@ export async function POST(request: Request) {
           projectId,
         })
       } catch (refErr) {
-        return referenceLookupError(refErr, chatModel)
+        return referenceLookupError(refErr, requestedChatModel)
       }
 
       try {
         const contents: any[] = []
+        const chatMessageParts: any[] = []
 
-        // 1. Add direct attachments
+        // 1. Add direct attachments (video/image/document via fileData or inlineData)
         for (let i = 0; i < loadedDirectParts.length; i++) {
           const part = loadedDirectParts[i]
-          contents.push(`Attached file ${i + 1}${part.name ? ` (${part.name})` : ''}:`)
-          contents.push({
-            inlineData: {
-              mimeType: part.mimeType,
-              data: part.data,
-            },
-          })
+          const label = `Attached file ${i + 1}${part.name ? ` (${part.name})` : ''}:`
+          contents.push(label)
+          if (part.fileUri) {
+            const filePart = {
+              fileData: {
+                mimeType: part.mimeType,
+                fileUri: part.fileUri,
+              },
+            }
+            contents.push(filePart)
+            chatMessageParts.push(filePart)
+          } else if (part.data) {
+            const inlinePart = {
+              inlineData: {
+                mimeType: part.mimeType,
+                data: part.data,
+              },
+            }
+            contents.push(inlinePart)
+            chatMessageParts.push(inlinePart)
+          }
         }
 
         // 2. Add auto-resolved @TAG reference images from Convex
         refs.references.forEach((reference, index) => {
-          contents.push(`Reference image ${index + 1} for @${reference.tag}${reference.label ? ` (${reference.label})` : ''}:`)
-          contents.push({
+          const refLabel = `Reference image ${index + 1} for @${reference.tag}${reference.label ? ` (${reference.label})` : ''}:`
+          const refPart = {
             inlineData: {
               mimeType: reference.mimeType,
               data: reference.data,
             },
-          })
+          }
+          contents.push(refLabel)
+          contents.push(refPart)
+          chatMessageParts.push({ text: refLabel })
+          chatMessageParts.push(refPart)
         })
 
         // 3. Add prompt
@@ -694,81 +246,129 @@ export async function POST(request: Request) {
           promptWithRefs = buildPromptWithSystemRule(promptWithRefs, systemPrompt)
         }
         contents.push(promptWithRefs)
+        chatMessageParts.push({ text: promptWithRefs })
 
-        const candidateModels = [chatModel, 'gemini-2.5-flash', 'gemini-2.0-flash']
+        const candidateModels =
+          requestedChatModel === 'gemini-3.8-flash'
+            ? ['gemini-3.8-flash', 'gemini-4-neon']
+            : ['gemini-4-neon', 'gemini-3.8-flash']
 
-        const executeChatCall = async (modelToUse: string) => {
-          if (imageApiKeyServiceBlocked && process.env.NODE_ENV !== 'test') {
-            return await getImageAiClient(true).models.generateContent({ model: modelToUse, contents })
-          }
-          try {
-            const chatAi = getImageAiClient(false)
-            return await chatAi.models.generateContent({
+        // Authenticate strictly using the service account JSON file (`client_secrets.json`) via Vertex AI
+        const chatAi = getVideoAiClient()
+
+        const buildGenerationConfig = (modelToUse: string) => ({
+          maxOutputTokens: modelToUse === 'gemini-4-neon' ? 1048576 : 65536,
+          thinkingConfig: {
+            thinkingLevel: (thinkingLevel === 'minimal' ? 'MINIMAL' : 'HIGH') as any,
+          },
+          safetySettings: [
+            {
+              category: 'HARM_CATEGORY_HATE_SPEECH' as any,
+              threshold: 'OFF' as any,
+            },
+            {
+              category: 'HARM_CATEGORY_DANGEROUS_CONTENT' as any,
+              threshold: 'OFF' as any,
+            },
+            {
+              category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT' as any,
+              threshold: 'OFF' as any,
+            },
+            {
+              category: 'HARM_CATEGORY_HARASSMENT' as any,
+              threshold: 'OFF' as any,
+            },
+          ],
+        })
+
+        const executeChatCall = async (modelToUse: string): Promise<{ text: string }> => {
+          const generationConfig = buildGenerationConfig(modelToUse)
+          if (typeof (chatAi as any).chats?.create === 'function') {
+            const chat = (chatAi as any).chats.create({
               model: modelToUse,
-              contents,
+              config: generationConfig,
             })
-          } catch (apiKeyError: any) {
-            if (!isApiKeyServiceBlocked(apiKeyError)) throw apiKeyError
-            imageApiKeyServiceBlocked = true
-            console.warn('Generative Language API is disabled/blocked for API key; retrying with API key in Vertex Express Mode.')
-            const expressAi = getImageAiClient(true)
-            return await expressAi.models.generateContent({
-              model: modelToUse,
-              contents,
+            const responseStream = await chat.sendMessageStream({
+              message: chatMessageParts,
             })
+            let streamedText = ''
+            for await (const chunk of responseStream) {
+              if (chunk?.text) {
+                streamedText += chunk.text
+              } else if (chunk?.candidates?.[0]?.content?.parts) {
+                streamedText += chunk.candidates[0].content.parts
+                  .map((p: any) => p.text || '')
+                  .join('')
+              }
+            }
+            return { text: streamedText }
           }
+
+          // Fallback for unit test mocks that only stub `models.generateContent`
+          const res = await chatAi.models.generateContent({
+            model: modelToUse,
+            contents,
+            config: generationConfig,
+          } as any)
+          let replyText = (res as any)?.text || ''
+          if (!replyText && res?.candidates?.[0]?.content?.parts) {
+            replyText = res.candidates[0].content.parts
+              .map((p: any) => p.text || '')
+              .filter(Boolean)
+              .join('\n')
+          }
+          return { text: replyText }
         }
 
-        let response: any = null
-        let usedModel = chatModel
+        let replyText = ''
+        let usedModel = requestedChatModel
         let lastError: any = null
 
         for (const candidate of candidateModels) {
           try {
-            response = await executeChatCall(candidate)
+            const res = await executeChatCall(candidate)
+            replyText = res.text
             usedModel = candidate
             break
           } catch (callErr: any) {
             lastError = callErr
             const errMsg = callErr instanceof Error ? callErr.message : String(callErr)
-            if (errMsg.includes('404') || errMsg.includes('not found') || errMsg.includes('NOT_FOUND')) {
-              console.warn(`Model ${candidate} not found, trying fallback...`)
+            if (
+              errMsg.includes('404') ||
+              errMsg.includes('not found') ||
+              errMsg.includes('NOT_FOUND') ||
+              errMsg.includes('403') ||
+              errMsg.includes('PERMISSION_DENIED')
+            ) {
+              console.warn(`Chat model ${candidate} unavailable (${errMsg.slice(0, 120)}), trying fallback...`)
               continue
             }
             throw callErr
           }
         }
 
-        if (!response) {
-          throw lastError || new Error('Failed to generate response with Gemini 3.8 Flash.')
-        }
-
-        let replyText = response.text || ''
-        if (!replyText && response.candidates?.[0]?.content?.parts) {
-          replyText = response.candidates[0].content.parts
-            .map((p: any) => p.text || '')
-            .filter(Boolean)
-            .join('\n')
+        if (!replyText && lastError) {
+          throw lastError
         }
 
         return NextResponse.json({
-          text: replyText || 'No text content returned from Gemini 3.8 Flash.',
+          text: replyText || `No text content returned from ${usedModel}.`,
           model: usedModel,
           mode: 'chat',
           systemPrompt: systemPrompt || undefined,
           ...referenceReport(refs),
         })
       } catch (chatErr: any) {
-        console.warn('Gemini 3.8 Flash Chat Error:', chatErr)
+        console.warn('Gemini Chat Error:', chatErr)
         const parsed = parseGenAiError(chatErr)
         return NextResponse.json(
           {
-            error: `Gemini 3.8 Flash Error: ${parsed.message}`,
+            error: `Gemini Chat Error (${requestedChatModel}): ${parsed.message}`,
             details: parsed.details || JSON.stringify(chatErr, null, 2),
             actionHint: parsed.actionHint,
             actionUrl: parsed.actionUrl,
             statusCode: parsed.status,
-            model: chatModel,
+            model: requestedChatModel,
             isError: true,
             ...referenceReport(refs),
           },
@@ -894,7 +494,8 @@ export async function POST(request: Request) {
         }
 
         const executeSingleImageCall = async () => {
-          const imgAi = getImageAiClient()
+          const useExpress = isImageApiKeyServiceBlocked() && process.env.NODE_ENV !== 'test'
+          const imgAi = getImageAiClient(useExpress)
           const req: any = {
             model: imageModel,
             contents,
@@ -903,6 +504,11 @@ export async function POST(request: Request) {
           try {
             return await imgAi.models.generateContent(req)
           } catch (callError: any) {
+            if (isApiKeyServiceBlocked(callError) && !useExpress) {
+              setImageApiKeyServiceBlocked(true)
+              console.warn('Generative Language API is disabled/blocked for API key; retrying image generation in Vertex Express Mode.')
+              return await getImageAiClient(true).models.generateContent(req)
+            }
             const errorMsg = String(callError?.message || '')
             const isImageConfigUnsupported =
               errorMsg.includes('personGeneration parameter is only supported') ||
@@ -1113,18 +719,20 @@ export async function POST(request: Request) {
       ? Number.parseInt(normalizedVideoDuration, 10)
       : 10
     // Gemini Omni 1.2 Flash docs: Videos from 11 to 15 seconds support 1 reference video
-    // (up to 3s long), while videos from 3 to 10 seconds support up to 3 reference videos.
-    const maxVideosAllowed =
+    // (up to 3s long) and up to 6 reference images, while videos from 3 to 10 seconds support up to 3 reference videos.
+    const isLongOmni12Video =
       videoTask !== 'extend' && videoTask !== 'edit' && parsedOutputDurationSeconds >= 11
-        ? 1
-        : MAX_VIDEOS_PER_REQUEST
+    const maxVideosAllowed = isLongOmni12Video ? 1 : MAX_VIDEOS_PER_REQUEST
     if (allVideoAttachments.length > maxVideosAllowed) {
       console.warn(
         `Gemini Omni supports up to ${maxVideosAllowed} video(s) per request for ${parsedOutputDurationSeconds}s output; dropping ${allVideoAttachments.length - maxVideosAllowed} extra video attachment(s).`
       )
     }
     const videoAttachments = allVideoAttachments.slice(0, maxVideosAllowed)
-    const directImageAttachments = rawAttachments.filter((a) => !isVideoAttachment(a))
+    const maxDirectImagesAllowed = isLongOmni12Video ? 6 : MAX_IMAGES_PER_REQUEST.video
+    const directImageAttachments = rawAttachments
+      .filter((a) => !isVideoAttachment(a))
+      .slice(0, maxDirectImagesAllowed)
 
     const loadedVideos: { data: string; mimeType: string }[] = []
     let totalDirectBytes = 0
@@ -1279,9 +887,10 @@ export async function POST(request: Request) {
       // for the speech-edit fallback and never sent in the main payload.
       // Deriving it from the parts actually sent keeps @Image numbering and the cap aligned.
       const imagesActuallySent = isExtendOrEdit ? userAttachedImageCount : loadedImages.length
+      const maxImageCapForVideo = isLongOmni12Video ? 6 : MAX_IMAGES_PER_REQUEST.video
       const remainingImageSlots = Math.max(
         0,
-        MAX_IMAGES_PER_REQUEST.video - imagesActuallySent
+        maxImageCapForVideo - imagesActuallySent
       )
       try {
         refs = await resolveReferences(videoRefTags, {
@@ -1620,24 +1229,33 @@ export async function POST(request: Request) {
         : inputParts
 
       // STRICT RULE: Video strictly uses the service account JSON file (client_secrets.json) with Vertex AI (vertexai: true).
-      // Supports both Gemini Omni 1.2 Flash (`gemini-omni-1.2-flash`)
-      // and Gemini Omni 1.1 Flash (`gemini-omni-1.1-flash-preview` / `gemini-omni-1.1-flash`),
-      // prioritizing whichever Omni model the caller requested.
+      // Gemini Omni 1.2 Flash (`gemini-omni-1.2-flash`) is required for output durations > 10s (11s–15s, including 12s & 15s)
+      // and non-720p resolutions; Omni 1.1 models strictly cap output duration at 10s and resolution at 720p.
       const normalizedModelParam =
         modelParam === 'gemini-omni-1.2-flash-preview' ? 'gemini-omni-1.2-flash' : modelParam
-      const primaryOmniModel =
-        normalizedModelParam && normalizedModelParam.includes('omni')
+      const requiresOmni12ForDuration = parsedOutputDurationSeconds > 10 && videoTask !== 'edit'
+      const primaryOmniModel = requiresOmni12ForDuration
+        ? 'gemini-omni-1.2-flash'
+        : normalizedModelParam && normalizedModelParam.includes('omni')
           ? normalizedModelParam
           : normalizedModelParam
             ? 'gemini-omni-1.1-flash-preview'
             : 'gemini-omni-1.2-flash'
-      const candidateModels = [
-        primaryOmniModel,
-        'gemini-omni-1.2-flash',
-        'gemini-omni-1.1-flash-preview',
-        'gemini-omni-1.1-flash',
-        'gemini-omni-flash-preview',
-      ].filter((v, idx, arr) => arr.indexOf(v) === idx)
+      const disallowOmni11Fallback =
+        requiresOmni12ForDuration ||
+        (primaryOmniModel === 'gemini-omni-1.2-flash' &&
+          (videoResolution !== '720p' || videoDelivery === 'uri'))
+      const candidateModels = (
+        disallowOmni11Fallback
+          ? ['gemini-omni-1.2-flash']
+          : [
+              primaryOmniModel,
+              'gemini-omni-1.2-flash',
+              'gemini-omni-1.1-flash-preview',
+              'gemini-omni-1.1-flash',
+              'gemini-omni-flash-preview',
+            ]
+      ).filter((v, idx, arr) => arr.indexOf(v) === idx)
 
       let lastCallError: any = null
       let currentInteraction: any = null
@@ -1707,13 +1325,23 @@ export async function POST(request: Request) {
           usePreviousInteraction
         const takeResponseFormat = isTaskExtendOrEdit ? baseResponseFormat : responseFormatWithAspect
 
+        // For 11s–15s (including 12s & 15s) videos, dispatch with `background: true` and poll
+        // `interactions.get(id)` so large (>4MB) / longer-rendering MP4s never hit synchronous
+        // inline size limits or HTTP POST connection timeouts on Vertex AI.
+        const effectiveBackground =
+          body.background !== undefined
+            ? body.background
+            : requiresOmni12ForDuration
+              ? true
+              : undefined
+
         const payload: any = {
           model: candidateModel,
           input: effectiveInput,
           response_format: takeResponseFormat,
           ...(usePreviousInteraction ? { previous_interaction_id: previousInteractionId } : {}),
           ...(body.store !== undefined ? { store: body.store } : {}),
-          ...(body.background !== undefined ? { background: body.background } : {}),
+          ...(effectiveBackground !== undefined ? { background: effectiveBackground } : {}),
         }
 
         // Conversational edits/extensions that chain from `previous_interaction_id` omit
@@ -1740,11 +1368,23 @@ export async function POST(request: Request) {
           await new Promise((r) => setTimeout(r, takeIndex * 1500))
         }
 
+        const maxAttemptsPerModel = candidateModels.length === 1 ? 3 : 2
         for (const candidateModel of candidateModels) {
-          for (let attempt = 0; attempt < 2; attempt++) {
+          for (let attempt = 0; attempt < maxAttemptsPerModel; attempt++) {
             try {
               const createPayload = buildCreatePayload(candidateModel, takeIndex)
               interaction = await videoClient.interactions.create(createPayload)
+              if (interaction && (interaction.status === 'failed' || interaction.error)) {
+                const inlineErrStr = JSON.stringify(interaction.error || interaction).toLowerCase()
+                const isLegacyModelLimitErr =
+                  inlineErrStr.includes('exceeds maximum duration') ||
+                  inlineErrStr.includes('only 720p resolution is supported')
+                if (isLegacyModelLimitErr && candidateModel !== 'gemini-omni-1.2-flash') {
+                  lastErr = new Error(interaction.error?.message || 'Legacy model limit reached; upgrading to gemini-omni-1.2-flash')
+                  interaction = null
+                  break
+                }
+              }
               if (interaction) break
             } catch (mErr: any) {
               const mErrStr = mErr?.message || String(mErr)
@@ -1959,7 +1599,7 @@ export async function POST(request: Request) {
         }
 
         let pollAttempts = 0
-        const maxPollAttempts = 40 // up to ~80 seconds polling
+        const maxPollAttempts = 90 // up to ~180 seconds polling for 12s–15s videos
         while (
           interaction &&
           (interaction.status === 'in_progress' || interaction.status === 'pending') &&
@@ -2259,270 +1899,4 @@ export async function POST(request: Request) {
       { status: 500 }
     )
   }
-}
-
-function hashString(str: string): number {
-  let hash = 0
-  for (let i = 0; i < str.length; i++) {
-    hash = (hash << 5) - hash + str.charCodeAt(i)
-    hash |= 0
-  }
-  return hash
-}
-
-const PUBLIC_DIR = path.join(process.cwd(), 'public')
-const SERVABLE_MEDIA_DIRS = ['uploads', 'generated', 'ref'].map((dir) => path.join(PUBLIC_DIR, dir) + path.sep)
-
-/**
- * Base64 bytes for the primary attachment: a file under public/ref, public/generated,
- * public/uploads, or an inline data URL. Paths that escape those folders
- * (e.g. "/ref/../../client_secrets.json") are rejected.
- */
-function loadAttachmentBase64(attachment: any): string {
-  const urlCandidate =
-    typeof attachment?.uploadUrl === 'string' && attachment.uploadUrl
-      ? attachment.uploadUrl
-      : typeof attachment?.dataUrl === 'string'
-        ? attachment.dataUrl
-        : ''
-
-  if (!urlCandidate) return ''
-
-  // Normalize path if given as full URL e.g. http://localhost:3000/ref/...
-  let normalizedUrl = urlCandidate
-  const refIdx = normalizedUrl.indexOf('/ref/')
-  const uploadsIdx = normalizedUrl.indexOf('/uploads/')
-  const generatedIdx = normalizedUrl.indexOf('/generated/')
-  if (refIdx !== -1) {
-    normalizedUrl = normalizedUrl.slice(refIdx)
-  } else if (uploadsIdx !== -1) {
-    normalizedUrl = normalizedUrl.slice(uploadsIdx)
-  } else if (generatedIdx !== -1) {
-    normalizedUrl = normalizedUrl.slice(generatedIdx)
-  }
-
-  if (normalizedUrl.startsWith('/ref/') || normalizedUrl.startsWith('/uploads/') || normalizedUrl.startsWith('/generated/')) {
-    const cleanRelPath = normalizedUrl.split(/[?#]/)[0].slice(1)
-    const filePath = path.resolve(PUBLIC_DIR, cleanRelPath)
-    if (!SERVABLE_MEDIA_DIRS.some((dir) => filePath.startsWith(dir))) return ''
-    if (existsSync(filePath)) {
-      try {
-        return readFileSync(filePath).toString('base64')
-      } catch (readErr) {
-        console.warn('Attachment read notice:', readErr)
-        return ''
-      }
-    }
-  }
-
-  const rawData = typeof attachment?.dataUrl === 'string' ? attachment.dataUrl : ''
-  if (rawData.includes('base64,')) {
-    return rawData.split('base64,')[1]
-  }
-
-  if (
-    rawData &&
-    !rawData.startsWith('/') &&
-    !rawData.startsWith('http://') &&
-    !rawData.startsWith('https://') &&
-    !rawData.startsWith('blob:')
-  ) {
-    return rawData
-  }
-
-  return ''
-}
-
-const inflightAttachmentFetches = new Map<string, Promise<string>>()
-const remoteAttachmentCache = new Map<string, { data: string; expiresAt: number }>()
-const REMOTE_ATTACHMENT_CACHE_TTL_MS = 60_000
-const REMOTE_ATTACHMENT_CACHE_MAX = 12
-
-/**
- * Asynchronously loads base64 data for an attachment:
- * 1. Checks local disk / inline data URL via loadAttachmentBase64
- * 2. If it is a Bunny CDN or remote HTTP/HTTPS URL, fetches the binary stream into base64
- *    with in-flight deduplication across parallel video takes and Bunny Storage API fallback.
- */
-async function loadAttachmentBase64Async(attachment: any): Promise<string> {
-  const syncLoaded = loadAttachmentBase64(attachment)
-  if (syncLoaded) return syncLoaded
-
-  const urlCandidate =
-    typeof attachment?.uploadUrl === 'string' && attachment.uploadUrl
-      ? attachment.uploadUrl
-      : typeof attachment?.dataUrl === 'string'
-        ? attachment.dataUrl
-        : ''
-
-  if (!urlCandidate) return ''
-
-  // If candidate is a full URL pointing to public/ref, public/uploads, or public/generated
-  try {
-    if (urlCandidate.includes('/ref/') || urlCandidate.includes('/uploads/') || urlCandidate.includes('/generated/')) {
-      const match = urlCandidate.match(/\/(ref|uploads|generated)\/[^\s?#]+/)
-      if (match) {
-        const filePath = path.resolve(PUBLIC_DIR, match[0].slice(1))
-        if (SERVABLE_MEDIA_DIRS.some((dir) => filePath.startsWith(dir)) && existsSync(filePath)) {
-          return readFileSync(filePath).toString('base64')
-        }
-      }
-    }
-  } catch (fsErr) {
-    console.warn('Local file fallback check notice:', fsErr)
-  }
-
-  // If candidate is a remote HTTP/HTTPS URL (Bunny CDN, Cloud Storage, or external CDN)
-  if (urlCandidate.startsWith('http://') || urlCandidate.startsWith('https://')) {
-    if (process.env.NODE_ENV !== 'test') {
-      const cached = remoteAttachmentCache.get(urlCandidate)
-      if (cached && cached.expiresAt > Date.now()) {
-        return cached.data
-      }
-    }
-
-    const existingInflight = inflightAttachmentFetches.get(urlCandidate)
-    if (existingInflight) {
-      return await existingInflight
-    }
-
-    const fetchPromise = (async (): Promise<string> => {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const resp = await fetch(urlCandidate, { signal: AbortSignal.timeout(25000) })
-          if (resp.ok) {
-            const buf = Buffer.from(await resp.arrayBuffer())
-            if (buf.length > 0) {
-              const b64 = buf.toString('base64')
-              if (process.env.NODE_ENV !== 'test') {
-                if (remoteAttachmentCache.size >= REMOTE_ATTACHMENT_CACHE_MAX) {
-                  const oldest = remoteAttachmentCache.keys().next().value
-                  if (oldest) remoteAttachmentCache.delete(oldest)
-                }
-                remoteAttachmentCache.set(urlCandidate, {
-                  data: b64,
-                  expiresAt: Date.now() + REMOTE_ATTACHMENT_CACHE_TTL_MS,
-                })
-              }
-              return b64
-            }
-          } else {
-            console.warn(`Fetch attachment failed with status ${resp.status} for ${urlCandidate} (attempt ${attempt + 1})`)
-          }
-        } catch (fetchErr: any) {
-          console.warn('Attachment remote fetch notice:', urlCandidate, fetchErr?.message || fetchErr)
-        }
-      }
-
-      // Fallback: if this is a Bunny CDN pull-zone URL and CDN edge propagation failed,
-      // download directly from Bunny Storage API using our storage credentials.
-      try {
-        const bunnyConfig = getBunnyStorageConfig()
-        const bunnyPath = bunnyPathFromPublicUrl(urlCandidate, bunnyConfig)
-        if (bunnyPath) {
-          const downloaded = await downloadFromBunny(bunnyPath, { config: bunnyConfig })
-          if (downloaded.bytes.byteLength > 0) {
-            const b64 = Buffer.from(downloaded.bytes).toString('base64')
-            if (process.env.NODE_ENV !== 'test') {
-              remoteAttachmentCache.set(urlCandidate, {
-                data: b64,
-                expiresAt: Date.now() + REMOTE_ATTACHMENT_CACHE_TTL_MS,
-              })
-            }
-            return b64
-          }
-        }
-      } catch {
-        // Not a Bunny URL or Bunny storage credentials unavailable
-      }
-
-      return ''
-    })()
-
-    inflightAttachmentFetches.set(urlCandidate, fetchPromise)
-    try {
-      return await fetchPromise
-    } finally {
-      inflightAttachmentFetches.delete(urlCandidate)
-    }
-  }
-
-  return ''
-}
-
-/** Canonical, de-duplicated @TAGs requested by the client (never trusted beyond format). */
-function parseReferenceTags(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  const tags = value
-    .filter((tag): tag is string => typeof tag === 'string')
-    .map(normalizeTag)
-    .filter((tag): tag is string => tag !== null)
-  return [...new Set(tags)].slice(0, 50)
-}
-
-function base64ByteLength(data: string): number {
-  return Math.floor((data.length * 3) / 4)
-}
-
-function referenceReport(refs: ReferenceResolution) {
-  return {
-    appliedReferenceTags: refs.applied,
-    missingReferenceTags: refs.missing,
-    skippedReferenceTags: refs.skipped,
-  }
-}
-
-function referenceLookupError(err: unknown, model: string) {
-  const message = err instanceof Error ? err.message : String(err)
-  console.error('Reference image lookup failed:', err)
-  return NextResponse.json(
-    {
-      error: `Reference Lookup Error: could not load @TAG images from Convex (${message}). Nothing was generated.`,
-      details: err instanceof Error ? err.stack : message,
-      model,
-      isError: true,
-    },
-    { status: 502 }
-  )
-}
-
-
-async function persistGeneratedImage(bytes: Buffer, projectId?: string): Promise<{
-  url: string
-  provider: 'bunny' | 'local'
-  bunnyPath?: string
-  warning?: string
-}> {
-  try {
-    const uploaded = await uploadGeneratedImage(new Uint8Array(bytes), 'image/png', { projectId })
-    return { url: uploaded.url, provider: 'bunny', bunnyPath: uploaded.path }
-  } catch (error) {
-    // Do not discard paid model output if Bunny is temporarily unavailable. Keep a local
-    // copy; the Save as @TAG API can upload that historical local image to Bunny later.
-    console.error('Bunny generated-image upload failed; saved locally instead:', error)
-    const genDir = path.join(process.cwd(), 'public', 'generated')
-    if (!existsSync(genDir)) mkdirSync(genDir, { recursive: true })
-    const filename = `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.png`
-    writeFileSync(path.join(genDir, filename), bytes)
-    return {
-      url: `/generated/${filename}`,
-      provider: 'local',
-      warning: error instanceof Error ? `Bunny unavailable: ${error.message}` : 'Bunny unavailable; image saved locally.',
-    }
-  }
-}
-
-
-function isApiKeyServiceBlocked(error: unknown): boolean {
-  const message =
-    error instanceof Error
-      ? `${error.message}\n${JSON.stringify((error as any).error ?? (error as any).details ?? '')}`
-      : String(error)
-  return (
-    message.includes('API_KEY_SERVICE_BLOCKED') ||
-    message.includes('GenerativeService.GenerateContent are blocked') ||
-    message.includes('SERVICE_DISABLED') ||
-    message.includes('generativelanguage.googleapis.com') ||
-    message.includes('Gemini API has not been used in project')
-  )
 }

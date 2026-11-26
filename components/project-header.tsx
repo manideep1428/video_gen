@@ -17,13 +17,15 @@ import {
   Sliders,
   FolderTree,
   RefreshCw,
-  Cloud,
   PanelLeftClose,
   PanelLeftOpen,
+  MessageSquarePlus,
+  BookmarkPlus,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Project } from './project-types'
 import type { StudioTheme } from './reference-library'
+import { models, type Mode, type Model } from './studio/studio-types'
 
 export type ViewTab = 'studio' | 'assets' | 'images' | 'videos' | 'references'
 
@@ -41,7 +43,12 @@ interface ProjectHeaderProps {
   videoCount: number
   referenceCount: number
   assetCount?: number
-  mode?: 'image' | 'video' | 'chat' | 'agent'
+  mode?: Mode
+  model?: Model
+  onModeChange?: (newMode: Mode) => void
+  onSelectModel?: (targetModel: Model) => void
+  onStartNewChat?: () => void
+  onExplicitSaveChat?: () => void
   onToggleSidebar?: () => void
   isSidebarOpen?: boolean
   onToggleParams?: () => void
@@ -64,6 +71,12 @@ export function ProjectHeader({
   videoCount,
   referenceCount,
   assetCount,
+  mode = 'image',
+  model,
+  onModeChange,
+  onSelectModel,
+  onStartNewChat,
+  onExplicitSaveChat,
   onToggleSidebar,
   isSidebarOpen,
   onToggleParams,
@@ -276,13 +289,111 @@ export function ProjectHeader({
               </div>
             )}
           </div>
+
+          {/* Mode Toggle + Model Pills (Merged into single Topbar) */}
+          {onModeChange && (
+            <>
+              <div className={cn('h-4 w-px shrink-0 hidden sm:block', isDark ? 'bg-white/10' : 'bg-black/10')} />
+              <div
+                className={cn(
+                  'flex items-center rounded-lg border p-0.5 gap-0.5 shadow-2xs shrink-0',
+                  isDark ? 'border-white/10 bg-[#16161C]' : 'border-black/10 bg-stone-100'
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onModeChange('image')
+                    if (activeView !== 'studio') onChangeView('studio')
+                  }}
+                  className={cn(
+                    'flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer',
+                    activeView === 'studio' && mode === 'image'
+                      ? 'bg-amber-500 text-black shadow-xs font-bold'
+                      : isDark
+                        ? 'text-stone-400 hover:text-white'
+                        : 'text-stone-600 hover:text-black'
+                  )}
+                >
+                  <Sparkles className="size-3.5" />
+                  <span className="hidden md:inline">Image</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onModeChange('video')
+                    if (activeView !== 'studio') onChangeView('studio')
+                  }}
+                  className={cn(
+                    'flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer',
+                    activeView === 'studio' && mode === 'video'
+                      ? 'bg-amber-500 text-black shadow-xs font-bold'
+                      : isDark
+                        ? 'text-stone-400 hover:text-white'
+                        : 'text-stone-600 hover:text-black'
+                  )}
+                >
+                  <Video className="size-3.5" />
+                  <span className="hidden md:inline">Video</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onModeChange('chat')
+                    if (activeView !== 'studio') onChangeView('studio')
+                  }}
+                  className={cn(
+                    'flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer',
+                    activeView === 'studio' && mode === 'chat'
+                      ? 'bg-amber-500 text-black shadow-xs font-bold'
+                      : isDark
+                        ? 'text-stone-400 hover:text-white'
+                        : 'text-stone-600 hover:text-black'
+                  )}
+                >
+                  <MessageSquarePlus className="size-3.5" />
+                  <span className="hidden md:inline">Chat</span>
+                </button>
+              </div>
+
+              {activeView === 'studio' && model && onSelectModel && (
+                <div className="hidden xl:flex items-center gap-1 shrink-0">
+                  {models
+                    .filter((m) => m.mode === mode)
+                    .map((m) => {
+                      const isSelected = model.id === m.id
+                      return (
+                        <button
+                          key={`${m.id}-${m.mode}`}
+                          type="button"
+                          onClick={() => onSelectModel(m)}
+                          className={cn(
+                            'px-2 py-1 text-xs rounded-md transition-all font-medium whitespace-nowrap border shrink-0 cursor-pointer',
+                            isSelected
+                              ? isDark
+                                ? 'border-amber-500/50 bg-amber-500/10 text-amber-400 font-semibold'
+                                : 'border-amber-500/50 bg-amber-500/15 text-amber-700 font-semibold'
+                              : isDark
+                                ? 'border-transparent text-stone-400 hover:text-stone-200 hover:bg-white/5'
+                                : 'border-transparent text-stone-600 hover:text-stone-900 hover:bg-black/5'
+                          )}
+                          title={`${m.name} — ${m.spec}`}
+                        >
+                          {m.badge}
+                        </button>
+                      )
+                    })}
+                </div>
+              )}
+            </>
+          )}
         </div>
 
         {/* Center: Clean Simple View Tabs */}
         <nav className="flex items-center gap-1 shrink-0 overflow-x-auto no-scrollbar py-0.5">
           <div
             className={cn(
-              'flex items-center rounded-xl p-1 gap-1 border',
+              'flex items-center rounded-xl p-1 gap-0.5 border',
               isDark ? 'border-white/10 bg-[#16161C]' : 'border-black/10 bg-stone-100'
             )}
           >
@@ -290,7 +401,7 @@ export function ProjectHeader({
               type="button"
               onClick={() => onChangeView('studio')}
               className={cn(
-                'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer',
+                'flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer',
                 activeView === 'studio'
                   ? 'bg-amber-500 text-black shadow-xs font-bold'
                   : isDark
@@ -300,14 +411,14 @@ export function ProjectHeader({
               title="Studio"
             >
               <Sparkles className="size-3.5" />
-              <span className="hidden sm:inline">Studio</span>
+              <span className="hidden lg:inline">Studio</span>
             </button>
 
             <button
               type="button"
               onClick={() => onChangeView('assets')}
               className={cn(
-                'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer',
+                'flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer',
                 activeView === 'assets'
                   ? 'bg-amber-500 text-black shadow-xs font-bold'
                   : isDark
@@ -317,7 +428,7 @@ export function ProjectHeader({
               title="Project Assets"
             >
               <FolderTree className="size-3.5" />
-              <span className="hidden sm:inline">Assets</span>
+              <span className="hidden lg:inline">Assets</span>
               <span
                 className={cn(
                   'rounded-full px-1.5 py-0.2 text-[10px] font-bold',
@@ -336,7 +447,7 @@ export function ProjectHeader({
               type="button"
               onClick={() => onChangeView('images')}
               className={cn(
-                'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer',
+                'flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer',
                 activeView === 'images'
                   ? 'bg-amber-500 text-black shadow-xs font-bold'
                   : isDark
@@ -346,7 +457,7 @@ export function ProjectHeader({
               title="Generated Images"
             >
               <ImageIcon className="size-3.5" />
-              <span className="hidden sm:inline">Images</span>
+              <span className="hidden lg:inline">Images</span>
               <span
                 className={cn(
                   'rounded-full px-1.5 py-0.2 text-[10px] font-bold',
@@ -365,7 +476,7 @@ export function ProjectHeader({
               type="button"
               onClick={() => onChangeView('videos')}
               className={cn(
-                'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer',
+                'flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer',
                 activeView === 'videos'
                   ? 'bg-amber-500 text-black shadow-xs font-bold'
                   : isDark
@@ -375,7 +486,7 @@ export function ProjectHeader({
               title="Generated Videos"
             >
               <Video className="size-3.5" />
-              <span className="hidden sm:inline">Videos</span>
+              <span className="hidden lg:inline">Videos</span>
               <span
                 className={cn(
                   'rounded-full px-1.5 py-0.2 text-[10px] font-bold',
@@ -394,7 +505,7 @@ export function ProjectHeader({
               type="button"
               onClick={() => onChangeView('references')}
               className={cn(
-                'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer',
+                'flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer',
                 activeView === 'references'
                   ? 'bg-amber-500 text-black shadow-xs font-bold'
                   : isDark
@@ -404,7 +515,7 @@ export function ProjectHeader({
               title="@TAG Reference Library"
             >
               <Tag className="size-3.5" />
-              <span className="hidden sm:inline">@ Tags</span>
+              <span className="hidden lg:inline">@ Tags</span>
               <span
                 className={cn(
                   'rounded-full px-1.5 py-0.2 text-[10px] font-bold',
@@ -421,15 +532,52 @@ export function ProjectHeader({
           </div>
         </nav>
 
-        {/* Right: Quick actions (Bunny CDN, Sessions History, Inspector, Theme) */}
-        <div className="flex items-center gap-1.5">
+        {/* Right: Quick actions (+ New Chat, Save Chat, Bunny CDN, Settings) */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onStartNewChat && (
+            <button
+              type="button"
+              onClick={() => {
+                onStartNewChat()
+                if (activeView !== 'studio') onChangeView('studio')
+              }}
+              className={cn(
+                'flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border font-semibold transition-all shadow-xs cursor-pointer shrink-0',
+                isDark
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20'
+                  : 'border-amber-500/40 bg-amber-50 text-amber-700 hover:bg-amber-100'
+              )}
+              title="Start a new chat session"
+            >
+              <MessageSquarePlus className="size-3.5 shrink-0" />
+              <span className="hidden xl:inline">+ New Chat</span>
+            </button>
+          )}
+
+          {onExplicitSaveChat && (
+            <button
+              type="button"
+              onClick={onExplicitSaveChat}
+              className={cn(
+                'flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border font-semibold transition-all shadow-xs cursor-pointer shrink-0',
+                isDark
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
+                  : 'border-emerald-500/40 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+              )}
+              title="Save current chat session to sidebar"
+            >
+              <BookmarkPlus className="size-3.5 shrink-0" />
+              <span className="hidden xl:inline">Save Chat</span>
+            </button>
+          )}
+
           {onSyncBunny && (
             <button
               type="button"
               onClick={onSyncBunny}
               disabled={isSyncingBunny}
               className={cn(
-                'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all',
+                'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer shrink-0',
                 isDark
                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
                   : 'border-emerald-600/30 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
@@ -437,28 +585,27 @@ export function ProjectHeader({
               title="Bunny CDN Storage (gemini-ideas) — Click to sync uploaded and generated assets"
             >
               <span className="size-2 rounded-full bg-emerald-500" />
-              <span className="hidden sm:inline">Bunny CDN</span>
+              <span className="hidden xl:inline">Bunny CDN</span>
               <RefreshCw className={cn('size-3', isSyncingBunny && 'animate-spin')} />
             </button>
           )}
-
-
 
           {onToggleParams && (
             <button
               type="button"
               onClick={onToggleParams}
               className={cn(
-                'p-2 rounded-lg border text-xs transition-colors',
+                'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer shrink-0',
                 isParamsOpen
-                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-500'
+                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-500 font-semibold'
                   : isDark
                     ? 'border-white/10 bg-[#16161C] text-stone-400 hover:text-white'
                     : 'border-black/10 bg-white text-stone-600 hover:text-black'
               )}
-              title="Advanced Settings"
+              title="Studio Settings & Parameters"
             >
-              <Sliders className="size-4" />
+              <Sliders className="size-3.5 shrink-0" />
+              <span className="hidden lg:inline">Settings</span>
             </button>
           )}
         </div>

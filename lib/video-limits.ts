@@ -20,6 +20,11 @@ export const MAX_INTERPOLATE_OR_EXTEND_DURATION_SECONDS = 10
 export const DEFAULT_OUTPUT_VIDEO_DURATION_SECONDS = 10
 export const MAX_EXTEND_TOTAL_VIDEO_SECONDS = 30
 
+/** All supported whole-second output video durations (3 to 15) for Gemini Omni 1.2 Flash. */
+export const VIDEO_DURATION_SECONDS_OPTIONS = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+] as const
+
 /**
  * Returns the maximum source video duration in seconds for the given model.
  * Gemini Omni 1.2 Flash (`gemini-omni-1.2-flash`) supports input videos up to 15s for editing/extension;

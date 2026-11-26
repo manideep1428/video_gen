@@ -20,42 +20,25 @@ import {
   Eye,
   LayoutGrid,
   List as ListIcon,
-  Maximize2,
   MoveRight,
   ArrowRight,
   Upload,
   Loader2,
-  Layers,
-  RotateCcw,
   PanelLeftClose,
   PanelLeftOpen,
-  AlertTriangle,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { ProjectMediaItem } from './project-types'
 import type { ReferenceItem, StudioTheme } from './reference-library'
 import { isVideoMedia, normalizeTag, tagFromFilename } from '@/lib/reference-tags'
+import {
+  AssetDeleteModal,
+  AssetImportModal,
+  type AssetImportQueueItem,
+  type DeleteTarget,
+} from './explorer/asset-explorer-modals'
 
-export interface AssetImportQueueItem {
-  id: string
-  file: File
-  previewUrl: string
-  name: string
-  tag: string
-  folder: string
-  prompt: string
-  kind: 'image' | 'video'
-}
-
-export interface DeleteTarget {
-  type: 'media' | 'reference' | 'folder'
-  id: string
-  name: string
-  tag?: string
-  url?: string | null
-  folder?: string
-  kind?: 'image' | 'video'
-}
+export type { AssetImportQueueItem, DeleteTarget }
 
 export interface ProjectAssetsExplorerProps {
   theme: StudioTheme
@@ -104,7 +87,6 @@ export function ProjectAssetsExplorer({
 }: ProjectAssetsExplorerProps) {
   const isDark = theme === 'dark'
 
-  // Selected folder in Explorer: 'all' | 'references' | 'unassigned' | folderName
   const [selectedFolder, setSelectedFolder] = useState<string>('all')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
   const [filterQuery, setFilterQuery] = useState('')
@@ -112,28 +94,22 @@ export function ProjectAssetsExplorer({
   const [tagEditText, setTagEditText] = useState('')
   const [mediaKindFilter, setMediaKindFilter] = useState<'all' | 'images' | 'videos' | 'tagged'>('all')
 
-  // Folder creation
   const [isCreatingFolder, setIsCreatingFolder] = useState(false)
   const [newFolderName, setNewFolderName] = useState('')
 
-  // Inline rename
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameText, setRenameText] = useState('')
 
-  // Move menu popover
   const [moveMenuId, setMoveMenuId] = useState<string | null>(null)
 
-  // Drag-and-drop & Upload state
   const [isDragging, setIsDragging] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  // Asset import modal & editable queue state (with suggested tags from filenames)
   const [isImportModalOpen, setIsImportModalOpen] = useState(false)
   const [importQueue, setImportQueue] = useState<AssetImportQueueItem[]>([])
   const [batchFolder, setBatchFolder] = useState<string>('')
 
-  // Custom Delete Confirmation Dialog state
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
 
   useEffect(() => {
@@ -162,7 +138,6 @@ export function ProjectAssetsExplorer({
     setDeleteTarget(null)
   }
 
-  // Strictly project-scoped collections
   const projectScopedItems = useMemo(() => {
     return items.filter((item) => (projectId ? item.projectId === projectId : true))
   }, [items, projectId])
@@ -171,7 +146,6 @@ export function ProjectAssetsExplorer({
     return referenceLibrary.filter((ref) => (projectId ? ref.projectId === projectId : true))
   }, [referenceLibrary, projectId])
 
-  // Group items by folder (strictly scoped to this project)
   const folderCounts = useMemo(() => {
     const counts: Record<string, number> = {}
     for (const f of folders) counts[f] = 0
@@ -188,10 +162,8 @@ export function ProjectAssetsExplorer({
     return { counts, unassigned }
   }, [folders, projectScopedItems])
 
-  // Filter items based on selected folder, search query, and media kind filter
   const displayedItems = useMemo(() => {
     return projectScopedItems.filter((item) => {
-      // 1. Folder filter
       if (selectedFolder !== 'all') {
         if (selectedFolder === 'unassigned') {
           if (item.folder) return false
@@ -202,13 +174,11 @@ export function ProjectAssetsExplorer({
         }
       }
 
-      // 2. Kind filter
       const isVid = item.kind === 'video' || isVideoMedia(item.kind, item.url)
       if (mediaKindFilter === 'images' && isVid) return false
       if (mediaKindFilter === 'videos' && !isVid) return false
       if (mediaKindFilter === 'tagged' && !item.tag) return false
 
-      // 3. Search query
       if (filterQuery.trim()) {
         const q = filterQuery.toLowerCase()
         const matchesName = (item.name || '').toLowerCase().includes(q)
@@ -221,7 +191,6 @@ export function ProjectAssetsExplorer({
     })
   }, [projectScopedItems, selectedFolder, mediaKindFilter, filterQuery])
 
-  // References list (when selectedFolder is 'references' or 'all', strictly scoped to this project)
   const displayedReferences = useMemo(() => {
     if (selectedFolder !== 'all' && selectedFolder !== 'references') return []
     if (mediaKindFilter === 'videos') return []
@@ -245,9 +214,7 @@ export function ProjectAssetsExplorer({
   function handleFilesSelected(files: FileList | null) {
     if (!files || files.length === 0 || isUploading) return
     const allFiles = Array.from(files)
-    const validFiles = allFiles.filter(
-      (f) => f.type.startsWith('image/') || f.type.startsWith('video/')
-    )
+    const validFiles = allFiles.filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))
 
     if (validFiles.length === 0) {
       onNotice('Please select image or video files to import.')
@@ -282,9 +249,7 @@ export function ProjectAssetsExplorer({
   }
 
   function updateQueueItem(id: string, updates: Partial<AssetImportQueueItem>) {
-    setImportQueue((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...updates } : item))
-    )
+    setImportQueue((prev) => prev.map((item) => (item.id === id ? { ...item, ...updates } : item)))
   }
 
   function removeQueueItem(id: string) {
@@ -359,7 +324,6 @@ export function ProjectAssetsExplorer({
           ? (normalizeTag(item.tag) ?? item.tag.trim().replace(/^@+/, '').toUpperCase())
           : undefined
 
-        // 1. Upload to persistent server/Bunny storage via /api/upload
         try {
           const formData = new FormData()
           formData.append('file', item.file)
@@ -385,7 +349,6 @@ export function ProjectAssetsExplorer({
           console.warn(`Upload endpoint error for ${item.file.name}, attempting fallback:`, uploadErr)
         }
 
-        // 2. Fallback to Data URL only if offline or network error
         if (!mediaUrl) {
           try {
             mediaUrl = await new Promise<string>((resolve, reject) => {
@@ -458,7 +421,6 @@ export function ProjectAssetsExplorer({
         isDark ? 'bg-[#0E0E12] text-[#F4F0E9]' : 'bg-[#FAF8F5] text-[#0A0A0A]'
       )}
     >
-      {/* Drag and Drop Fullscreen Overlay */}
       {isDragging && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm border-2 border-dashed border-amber-500 text-amber-400 gap-2">
           <Upload className="size-10 animate-bounce" />
@@ -468,7 +430,6 @@ export function ProjectAssetsExplorer({
         </div>
       )}
 
-      {/* Hidden File Input */}
       <input
         ref={fileInputRef}
         type="file"
@@ -478,10 +439,7 @@ export function ProjectAssetsExplorer({
         onChange={(e) => handleFilesSelected(e.target.files)}
       />
 
-
-      {/* ======================================================== */}
-      {/* 1. LEFT PANE: EXPLORER DIRECTORY TREE (File Explorer Style) */}
-      {/* ======================================================== */}
+      {/* 1. LEFT PANE: EXPLORER DIRECTORY TREE */}
       <aside
         className={cn(
           'shrink-0 border-r flex flex-col overflow-hidden select-none transition-all duration-200',
@@ -489,8 +447,12 @@ export function ProjectAssetsExplorer({
           isSidebarOpen !== false ? 'w-56 sm:w-64 md:w-72' : 'w-0 border-r-0 opacity-0 pointer-events-none'
         )}
       >
-        {/* Project Explorer Header */}
-        <div className={cn('h-13 px-4 border-b flex items-center justify-between shrink-0', isDark ? 'border-white/10' : 'border-black/10')}>
+        <div
+          className={cn(
+            'h-13 px-4 border-b flex items-center justify-between shrink-0',
+            isDark ? 'border-white/10' : 'border-black/10'
+          )}
+        >
           <div className="flex items-center gap-2 min-w-0">
             <FolderGit2 className="size-4 text-amber-500 shrink-0" />
             <div className="min-w-0">
@@ -532,9 +494,13 @@ export function ProjectAssetsExplorer({
           </div>
         </div>
 
-        {/* Inline Folder Creation Input */}
         {isCreatingFolder && (
-          <div className={cn('p-2 border-b flex items-center gap-1.5 animate-in fade-in duration-100 shrink-0', isDark ? 'border-amber-500/30 bg-amber-500/10' : 'border-amber-500/40 bg-amber-500/15')}>
+          <div
+            className={cn(
+              'p-2 border-b flex items-center gap-1.5 animate-in fade-in duration-100 shrink-0',
+              isDark ? 'border-amber-500/30 bg-amber-500/10' : 'border-amber-500/40 bg-amber-500/15'
+            )}
+          >
             <Folder className="size-3.5 text-amber-500 shrink-0" />
             <input
               type="text"
@@ -549,7 +515,10 @@ export function ProjectAssetsExplorer({
                 }
               }}
               placeholder="Folder name..."
-              className={cn('flex-1 text-xs bg-transparent border-0 outline-none font-sans', isDark ? 'text-white' : 'text-stone-900')}
+              className={cn(
+                'flex-1 text-xs bg-transparent border-0 outline-none font-sans',
+                isDark ? 'text-white' : 'text-stone-900'
+              )}
             />
             <button
               type="button"
@@ -571,9 +540,7 @@ export function ProjectAssetsExplorer({
           </div>
         )}
 
-        {/* Folder Tree Navigation */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1 font-mono text-xs">
-          {/* 1. All Assets Root */}
           <button
             type="button"
             onClick={() => setSelectedFolder('all')}
@@ -587,7 +554,9 @@ export function ProjectAssetsExplorer({
             )}
           >
             <div className="flex items-center gap-2 min-w-0">
-              <FolderGit2 className={cn('size-3.5 shrink-0', selectedFolder === 'all' ? 'text-black' : 'text-amber-500')} />
+              <FolderGit2
+                className={cn('size-3.5 shrink-0', selectedFolder === 'all' ? 'text-black' : 'text-amber-500')}
+              />
               <span className="truncate">All Assets</span>
             </div>
             <span
@@ -600,12 +569,8 @@ export function ProjectAssetsExplorer({
             </span>
           </button>
 
-          {/* Section Divider */}
-          <div className="pt-2 px-2 pb-1 text-[9px] font-bold uppercase tracking-wider opacity-40">
-            Folders
-          </div>
+          <div className="pt-2 px-2 pb-1 text-[9px] font-bold uppercase tracking-wider opacity-40">Folders</div>
 
-          {/* Folders List */}
           {folders.map((f) => {
             const count = folderCounts.counts[f] || 0
             const isSelected = selectedFolder === f
@@ -665,12 +630,10 @@ export function ProjectAssetsExplorer({
             )
           })}
 
-          {/* Section Divider */}
           <div className="pt-2 px-2 pb-1 text-[9px] font-bold uppercase tracking-wider opacity-40">
             References & Other
           </div>
 
-          {/* Convex Reference Library Category */}
           <button
             type="button"
             onClick={() => setSelectedFolder('references')}
@@ -684,7 +647,9 @@ export function ProjectAssetsExplorer({
             )}
           >
             <div className="flex items-center gap-2 min-w-0">
-              <Tag className={cn('size-3.5 shrink-0', selectedFolder === 'references' ? 'text-black' : 'text-[#D97706]')} />
+              <Tag
+                className={cn('size-3.5 shrink-0', selectedFolder === 'references' ? 'text-black' : 'text-[#D97706]')}
+              />
               <span className="truncate">Script References (@tags)</span>
             </div>
             <span
@@ -697,7 +662,6 @@ export function ProjectAssetsExplorer({
             </span>
           </button>
 
-          {/* Unassigned Files Category */}
           {folderCounts.unassigned > 0 && (
             <button
               type="button"
@@ -720,8 +684,12 @@ export function ProjectAssetsExplorer({
           )}
         </div>
 
-        {/* Quick Footer Action */}
-        <div className={cn('p-3 border-t shrink-0 flex items-center justify-between gap-2', isDark ? 'border-white/10' : 'border-black/10')}>
+        <div
+          className={cn(
+            'p-3 border-t shrink-0 flex items-center justify-between gap-2',
+            isDark ? 'border-white/10' : 'border-black/10'
+          )}
+        >
           <button
             type="button"
             onClick={onSwitchToStudio}
@@ -733,13 +701,14 @@ export function ProjectAssetsExplorer({
         </div>
       </aside>
 
-      {/* ======================================================== */}
       {/* 2. RIGHT PANE: FOLDER CONTENTS & ASSET CANVAS */}
-      {/* ======================================================== */}
       <section className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Top Control Bar: Breadcrumb, Filters & Actions */}
-        <div className={cn('h-13 px-4 sm:px-6 border-b flex items-center justify-between gap-4 shrink-0', isDark ? 'border-white/10 bg-[#121216]/50' : 'border-black/10 bg-[#F4F0E9]/80')}>
-          {/* Breadcrumb */}
+        <div
+          className={cn(
+            'h-13 px-4 sm:px-6 border-b flex items-center justify-between gap-4 shrink-0',
+            isDark ? 'border-white/10 bg-[#121216]/50' : 'border-black/10 bg-[#F4F0E9]/80'
+          )}
+        >
           <div className="flex items-center gap-2 text-xs font-mono min-w-0">
             {isSidebarOpen === false && onToggleSidebar && (
               <button
@@ -777,12 +746,12 @@ export function ProjectAssetsExplorer({
                 </>
               )}
             </span>
-            <span className="opacity-40 text-[10px] font-mono shrink-0">({displayedItems.length + displayedReferences.length})</span>
+            <span className="opacity-40 text-[10px] font-mono shrink-0">
+              ({displayedItems.length + displayedReferences.length})
+            </span>
           </div>
 
-          {/* Right Toolbar: Search, Kind filter, Grid/List & Import */}
           <div className="flex items-center gap-2 shrink-0">
-            {/* Search Filter input */}
             <div className="relative">
               <Search className="size-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 opacity-40 pointer-events-none" />
               <input
@@ -808,8 +777,12 @@ export function ProjectAssetsExplorer({
               )}
             </div>
 
-            {/* Media Kind Filter Pills */}
-            <div className={cn('hidden md:flex items-center p-0.5 rounded-lg border text-[11px] font-mono', isDark ? 'border-white/10 bg-[#16161C]' : 'border-black/10 bg-white')}>
+            <div
+              className={cn(
+                'hidden md:flex items-center p-0.5 rounded-lg border text-[11px] font-mono',
+                isDark ? 'border-white/10 bg-[#16161C]' : 'border-black/10 bg-white'
+              )}
+            >
               {(['all', 'images', 'videos', 'tagged'] as const).map((k) => (
                 <button
                   key={k}
@@ -829,12 +802,19 @@ export function ProjectAssetsExplorer({
               ))}
             </div>
 
-            {/* Grid / List View Toggle */}
-            <div className={cn('flex items-center p-0.5 rounded-lg border', isDark ? 'border-white/10 bg-[#16161C]' : 'border-black/10 bg-white')}>
+            <div
+              className={cn(
+                'flex items-center p-0.5 rounded-lg border',
+                isDark ? 'border-white/10 bg-[#16161C]' : 'border-black/10 bg-white'
+              )}
+            >
               <button
                 type="button"
                 onClick={() => setViewMode('grid')}
-                className={cn('p-1 rounded-md cursor-pointer transition-colors', viewMode === 'grid' ? 'bg-amber-500 text-black' : 'opacity-50 hover:opacity-100')}
+                className={cn(
+                  'p-1 rounded-md cursor-pointer transition-colors',
+                  viewMode === 'grid' ? 'bg-amber-500 text-black' : 'opacity-50 hover:opacity-100'
+                )}
                 title="Grid view"
               >
                 <LayoutGrid className="size-3.5" />
@@ -842,14 +822,16 @@ export function ProjectAssetsExplorer({
               <button
                 type="button"
                 onClick={() => setViewMode('list')}
-                className={cn('p-1 rounded-md cursor-pointer transition-colors', viewMode === 'list' ? 'bg-amber-500 text-black' : 'opacity-50 hover:opacity-100')}
+                className={cn(
+                  'p-1 rounded-md cursor-pointer transition-colors',
+                  viewMode === 'list' ? 'bg-amber-500 text-black' : 'opacity-50 hover:opacity-100'
+                )}
                 title="List view"
               >
                 <ListIcon className="size-3.5" />
               </button>
             </div>
 
-            {/* Import / Upload Button */}
             <button
               type="button"
               disabled={isUploading}
@@ -877,29 +859,26 @@ export function ProjectAssetsExplorer({
           </div>
         </div>
 
-        {/* Main Content Area: Grid or List */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-          {/* Uploading progress notification banner */}
           {isUploading && (
             <div className="mb-4 flex items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-400 animate-in fade-in">
               <div className="flex items-center gap-2 font-mono font-medium">
                 <Loader2 className="size-4 animate-spin text-amber-500" />
                 <span>
-                  Uploading and indexing asset {uploadProgress?.current ?? 1} of {uploadProgress?.total ?? 1} into project storage...
+                  Uploading and indexing asset {uploadProgress?.current ?? 1} of {uploadProgress?.total ?? 1} into
+                  project storage...
                 </span>
               </div>
             </div>
           )}
+
           {displayedItems.length === 0 && displayedReferences.length === 0 ? (
-            /* Empty State */
             <div className="flex flex-col items-center justify-center py-20 text-center animate-in fade-in duration-200">
               <div className="size-16 rounded-3xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-500 mb-4">
                 <FolderOpen className="size-8" />
               </div>
               <h3 className="font-display font-extrabold text-base mb-1">
-                {selectedFolder === 'all'
-                  ? 'No Assets in Project'
-                  : `Folder "${selectedFolder}" is Empty`}
+                {selectedFolder === 'all' ? 'No Assets in Project' : `Folder "${selectedFolder}" is Empty`}
               </h3>
               <p className={cn('text-xs max-w-sm mb-5', isDark ? 'text-stone-400' : 'text-stone-600')}>
                 Drag and drop files here, import images & videos, or generate scenes in Studio into this folder.
@@ -928,9 +907,7 @@ export function ProjectAssetsExplorer({
               </div>
             </div>
           ) : viewMode === 'grid' ? (
-            /* GRID VIEW */
             <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-4 sm:gap-5">
-              {/* 1. Regular Project Media Items */}
               {displayedItems.map((item) => {
                 const isVid = item.kind === 'video' || isVideoMedia(item.kind, item.url)
                 const isRenaming = renamingId === item.id
@@ -946,7 +923,6 @@ export function ProjectAssetsExplorer({
                         : 'border-black/10 bg-white hover:border-amber-500/50 hover:shadow-md'
                     )}
                   >
-                    {/* Media Thumbnail Container */}
                     <div
                       onClick={() => onPreviewMedia({ url: item.url, kind: isVid ? 'Video' : 'Image', title: item.name })}
                       className="relative aspect-[4/3] w-full bg-[#0d0d11] overflow-hidden cursor-pointer shrink-0 group/thumb"
@@ -964,6 +940,8 @@ export function ProjectAssetsExplorer({
                           <img
                             src={item.url}
                             alt={item.name}
+                            loading="lazy"
+                            decoding="async"
                             className="size-full object-cover group-hover:scale-105 transition-transform duration-300"
                           />
                         )
@@ -973,9 +951,7 @@ export function ProjectAssetsExplorer({
                         </div>
                       )}
 
-                      {/* Top Badges Bar */}
                       <div className="absolute top-2.5 inset-x-2.5 flex items-center justify-between pointer-events-none z-10">
-                        {/* Tag Pill (Top-Left) */}
                         {item.tag ? (
                           <div className="px-2 py-0.5 rounded-full bg-amber-500 text-black font-mono font-bold text-[10px] flex items-center gap-1 shadow-md">
                             <AtSign className="size-2.5" />
@@ -985,7 +961,6 @@ export function ProjectAssetsExplorer({
                           <div />
                         )}
 
-                        {/* Kind Pill (Top-Right) */}
                         <div className="px-2 py-0.5 rounded-full bg-black/75 backdrop-blur-md border border-white/15 flex items-center gap-1 text-[10px] font-mono text-stone-200 font-medium shadow-sm">
                           {isVid ? (
                             <>
@@ -1001,7 +976,6 @@ export function ProjectAssetsExplorer({
                         </div>
                       </div>
 
-                      {/* Hover Overlay with Quick Preview & Use */}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent opacity-0 group-hover:opacity-100 flex flex-col justify-end p-3 transition-opacity duration-200">
                         <div className="flex items-center justify-between gap-2">
                           <button
@@ -1033,10 +1007,8 @@ export function ProjectAssetsExplorer({
                       </div>
                     </div>
 
-                    {/* Info Card Content */}
                     <div className="p-3 flex-1 flex flex-col justify-between gap-2">
                       <div>
-                        {/* Title or Inline Rename */}
                         {isRenaming ? (
                           <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                             <input
@@ -1052,7 +1024,12 @@ export function ProjectAssetsExplorer({
                                   setRenamingId(null)
                                 }
                               }}
-                              className={cn('flex-1 text-xs px-2 py-1 rounded-lg border outline-none font-sans', isDark ? 'bg-black border-amber-500 text-white' : 'bg-white border-amber-500 text-black')}
+                              className={cn(
+                                'flex-1 text-xs px-2 py-1 rounded-lg border outline-none font-sans',
+                                isDark
+                                  ? 'bg-black border-amber-500 text-white'
+                                  : 'bg-white border-amber-500 text-black'
+                              )}
                             />
                             <button
                               type="button"
@@ -1091,7 +1068,6 @@ export function ProjectAssetsExplorer({
                           </div>
                         )}
 
-                        {/* Folder Info */}
                         {item.folder ? (
                           <div className="flex items-center gap-1 text-[11px] opacity-60 font-mono mt-1 truncate">
                             <Folder className="size-3 text-amber-500 shrink-0" />
@@ -1105,7 +1081,6 @@ export function ProjectAssetsExplorer({
                         )}
                       </div>
 
-                      {/* Tag Editor / Tag Badge & Actions */}
                       <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-inherit">
                         {isEditingTag ? (
                           <div className="flex items-center gap-1 flex-1 min-w-0" onClick={(e) => e.stopPropagation()}>
@@ -1196,9 +1171,7 @@ export function ProjectAssetsExplorer({
                           </button>
                         )}
 
-                        {/* Card Actions Menu */}
                         <div className="flex items-center gap-0.5 shrink-0">
-                          {/* Move to folder dropdown */}
                           <div className="relative">
                             <button
                               type="button"
@@ -1215,9 +1188,7 @@ export function ProjectAssetsExplorer({
                                   isDark ? 'border-white/15 bg-[#18181E] text-white' : 'border-black/15 bg-white text-black'
                                 )}
                               >
-                                <div className="px-2 py-1 font-bold text-[9px] opacity-50 uppercase">
-                                  Move to folder
-                                </div>
+                                <div className="px-2 py-1 font-bold text-[9px] opacity-50 uppercase">Move to folder</div>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1249,7 +1220,6 @@ export function ProjectAssetsExplorer({
                             )}
                           </div>
 
-                          {/* Delete Item */}
                           <button
                             type="button"
                             onClick={() => {
@@ -1275,7 +1245,6 @@ export function ProjectAssetsExplorer({
                 )
               })}
 
-              {/* 2. Convex Reference Library Items */}
               {displayedReferences.map((ref) => (
                 <div
                   key={ref._id}
@@ -1286,7 +1255,6 @@ export function ProjectAssetsExplorer({
                       : 'border-amber-500/30 bg-white hover:border-amber-500 hover:shadow-md'
                   )}
                 >
-                  {/* Media Thumbnail Container */}
                   <div
                     onClick={() => {
                       if (ref.url) onPreviewMedia({ url: ref.url, kind: 'Image', title: `@${ref.tag} Reference` })
@@ -1297,6 +1265,8 @@ export function ProjectAssetsExplorer({
                       <img
                         src={ref.url}
                         alt={`@${ref.tag}`}
+                        loading="lazy"
+                        decoding="async"
                         className="size-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                     ) : (
@@ -1306,7 +1276,6 @@ export function ProjectAssetsExplorer({
                       </div>
                     )}
 
-                    {/* Top Badges */}
                     <div className="absolute top-2.5 inset-x-2.5 flex items-center justify-between pointer-events-none z-10">
                       <div className="px-2 py-0.5 rounded-full bg-amber-500 text-black font-mono font-bold text-[10px] flex items-center gap-1 shadow-md">
                         <AtSign className="size-2.5" />
@@ -1317,7 +1286,6 @@ export function ProjectAssetsExplorer({
                       </div>
                     </div>
 
-                    {/* Hover Overlay */}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent opacity-0 group-hover:opacity-100 flex flex-col justify-end p-3 transition-opacity duration-200">
                       <div className="flex items-center justify-between gap-2">
                         <button
@@ -1347,7 +1315,6 @@ export function ProjectAssetsExplorer({
                     </div>
                   </div>
 
-                  {/* Info Card Content */}
                   <div className="p-3 flex-1 flex flex-col justify-between gap-2">
                     <div>
                       <h4 className="font-bold text-xs truncate leading-tight" title={ref.label || `@${ref.tag}`}>
@@ -1359,7 +1326,6 @@ export function ProjectAssetsExplorer({
                       </div>
                     </div>
 
-                    {/* Quick Insert & Delete */}
                     <div className="flex items-center gap-1.5 pt-2 border-t border-inherit">
                       <button
                         type="button"
@@ -1397,9 +1363,18 @@ export function ProjectAssetsExplorer({
               ))}
             </div>
           ) : (
-            /* LIST VIEW (Table style) */
-            <div className={cn('rounded-2xl border overflow-hidden font-mono text-xs', isDark ? 'border-white/10 bg-[#16161C]' : 'border-black/10 bg-white')}>
-              <div className={cn('grid grid-cols-12 px-4 py-2.5 border-b font-bold text-[10px] uppercase opacity-50 tracking-wider', isDark ? 'border-white/10 bg-white/5' : 'border-black/10 bg-black/5')}>
+            <div
+              className={cn(
+                'rounded-2xl border overflow-hidden font-mono text-xs',
+                isDark ? 'border-white/10 bg-[#16161C]' : 'border-black/10 bg-white'
+              )}
+            >
+              <div
+                className={cn(
+                  'grid grid-cols-12 px-4 py-2.5 border-b font-bold text-[10px] uppercase opacity-50 tracking-wider',
+                  isDark ? 'border-white/10 bg-white/5' : 'border-black/10 bg-black/5'
+                )}
+              >
                 <div className="col-span-5">Name & Preview</div>
                 <div className="col-span-2">Folder</div>
                 <div className="col-span-2">Tag Reference</div>
@@ -1413,14 +1388,23 @@ export function ProjectAssetsExplorer({
                   return (
                     <div
                       key={item.id}
-                      className={cn('grid grid-cols-12 items-center px-4 py-2 transition-colors group', isDark ? 'hover:bg-white/5' : 'hover:bg-black/5')}
+                      className={cn(
+                        'grid grid-cols-12 items-center px-4 py-2 transition-colors group',
+                        isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                      )}
                     >
                       <div
                         onClick={() => onPreviewMedia({ url: item.url, kind: isVid ? 'Video' : 'Image', title: item.name })}
                         className="col-span-5 flex items-center gap-2.5 min-w-0 cursor-pointer"
                       >
-                        {item.url ? (
-                          <img src={item.url} alt="" className="size-8 rounded-lg object-cover shrink-0 border border-inherit" />
+                        {item.url && !isVid ? (
+                          <img
+                            src={item.url}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            className="size-8 rounded-lg object-cover shrink-0 border border-inherit"
+                          />
                         ) : (
                           <div className="size-8 rounded-lg bg-black/30 flex items-center justify-center shrink-0">
                             {isVid ? <Film className="size-4" /> : <ImageIcon className="size-4" />}
@@ -1430,9 +1414,7 @@ export function ProjectAssetsExplorer({
                           {item.name || 'Untitled'}
                         </span>
                       </div>
-                      <div className="col-span-2 text-xs opacity-70 truncate">
-                        {item.folder || 'Unassigned'}
-                      </div>
+                      <div className="col-span-2 text-xs opacity-70 truncate">{item.folder || 'Unassigned'}</div>
                       <div className="col-span-2">
                         {item.tag ? (
                           <button
@@ -1449,9 +1431,7 @@ export function ProjectAssetsExplorer({
                           <span className="opacity-30">—</span>
                         )}
                       </div>
-                      <div className="col-span-1 text-[10px] uppercase opacity-60">
-                        {isVid ? 'Video' : 'Image'}
-                      </div>
+                      <div className="col-span-1 text-[10px] uppercase opacity-60">{isVid ? 'Video' : 'Image'}</div>
                       <div className="col-span-2 flex items-center justify-end gap-1">
                         <button
                           type="button"
@@ -1484,7 +1464,6 @@ export function ProjectAssetsExplorer({
                   )
                 })}
 
-                {/* Convex Reference Library Items in List View */}
                 {displayedReferences.map((ref) => (
                   <div
                     key={ref._id}
@@ -1497,7 +1476,13 @@ export function ProjectAssetsExplorer({
                       className="col-span-5 flex items-center gap-2.5 min-w-0 cursor-pointer"
                     >
                       {ref.url ? (
-                        <img src={ref.url} alt="" className="size-8 rounded-lg object-cover shrink-0 border border-inherit" />
+                        <img
+                          src={ref.url}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          className="size-8 rounded-lg object-cover shrink-0 border border-inherit"
+                        />
                       ) : (
                         <div className="size-8 rounded-lg bg-black/30 flex items-center justify-center shrink-0">
                           <ImageIcon className="size-4" />
@@ -1507,9 +1492,7 @@ export function ProjectAssetsExplorer({
                         {ref.label || `@${ref.tag}`}
                       </span>
                     </div>
-                    <div className="col-span-2 text-xs opacity-70 truncate">
-                      Script References
-                    </div>
+                    <div className="col-span-2 text-xs opacity-70 truncate">Script References</div>
                     <div className="col-span-2">
                       <button
                         type="button"
@@ -1522,9 +1505,7 @@ export function ProjectAssetsExplorer({
                         @{ref.tag}
                       </button>
                     </div>
-                    <div className="col-span-1 text-[10px] uppercase opacity-60">
-                      Reference
-                    </div>
+                    <div className="col-span-1 text-[10px] uppercase opacity-60">Reference</div>
                     <div className="col-span-2 flex items-center justify-end gap-1">
                       {ref.url && (
                         <button
@@ -1563,422 +1544,31 @@ export function ProjectAssetsExplorer({
           )}
         </div>
       </section>
-      {/* ======================================================== */}
-      {/* 3. IMPORT ASSETS & ASSIGN TAGS MODAL                      */}
-      {/* ======================================================== */}
-      {isImportModalOpen && importQueue.length > 0 && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md animate-in fade-in duration-150">
-          <div
-            className={cn(
-              'relative w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-sans',
-              isDark ? 'bg-[#121217] border-white/10 text-[#F4F0E9]' : 'bg-[#FAF8F5] border-black/10 text-[#0A0A0A]'
-            )}
-          >
-            {/* Modal Header */}
-            <div
-              className={cn(
-                'px-5 py-4 border-b flex items-center justify-between shrink-0',
-                isDark ? 'border-white/10 bg-[#16161D]' : 'border-black/10 bg-stone-100'
-              )}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="size-8 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-500 shrink-0">
-                  <Tag className="size-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h3 className="font-display font-extrabold text-sm sm:text-base tracking-tight truncate">
-                      Import Assets & Assign Reference Tags
-                    </h3>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-500 border border-amber-500/30 shrink-0">
-                      {importQueue.length} {importQueue.length === 1 ? 'file' : 'files'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] opacity-60 truncate">
-                    By default, tags take the filename. Change tags below to reference them in prompts with @TAG.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={isUploading}
-                onClick={handleCloseImportModal}
-                className={cn(
-                  'p-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
-                  isDark ? 'border-white/10 text-stone-400 hover:text-white hover:bg-white/5' : 'border-black/10 text-stone-600 hover:text-black hover:bg-black/5'
-                )}
-                title="Close"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
 
-            {/* Batch Toolbar */}
-            <div
-              className={cn(
-                'px-5 py-2.5 border-b flex flex-wrap items-center justify-between gap-3 text-xs shrink-0',
-                isDark ? 'border-white/10 bg-[#0E0E12]' : 'border-black/10 bg-stone-50'
-              )}
-            >
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-[11px] font-bold text-amber-500 flex items-center gap-1">
-                  <Folder className="size-3.5" />
-                  Target Folder:
-                </span>
-                <select
-                  value={batchFolder}
-                  onChange={(e) => handleApplyBatchFolder(e.target.value)}
-                  className={cn(
-                    'px-2.5 py-1 rounded-lg border text-xs font-mono outline-none cursor-pointer focus:border-amber-500',
-                    isDark ? 'border-white/15 bg-black/60 text-white' : 'border-black/15 bg-white text-stone-900'
-                  )}
-                >
-                  <option value="">📁 (No Folder / Root)</option>
-                  {folders.map((f) => (
-                    <option key={f} value={f}>📁 {f}</option>
-                  ))}
-                </select>
-                {importQueue.length > 1 && (
-                  <span className="text-[10px] opacity-60 hidden sm:inline">(applied to all)</span>
-                )}
-              </div>
+      <AssetImportModal
+        theme={theme}
+        open={isImportModalOpen}
+        importQueue={importQueue}
+        folders={folders}
+        availableTags={availableTags}
+        batchFolder={batchFolder}
+        isUploading={isUploading}
+        uploadProgress={uploadProgress}
+        onClose={handleCloseImportModal}
+        onApplyBatchFolder={handleApplyBatchFolder}
+        onResetAllTagsToFilenames={handleResetAllTagsToFilenames}
+        onClearAllTags={handleClearAllTags}
+        onUpdateQueueItem={updateQueueItem}
+        onRemoveQueueItem={removeQueueItem}
+        onExecuteImport={handleExecuteImport}
+      />
 
-              {importQueue.length > 1 && (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleResetAllTagsToFilenames}
-                    className={cn(
-                      'px-2.5 py-1 rounded-md border text-[10px] font-mono font-medium flex items-center gap-1 transition-colors cursor-pointer',
-                      isDark ? 'border-white/10 hover:bg-white/5 text-stone-300' : 'border-black/10 hover:bg-black/5 text-stone-700'
-                    )}
-                    title="Reset all tags from filenames"
-                  >
-                    <RotateCcw className="size-2.5 text-amber-500" />
-                    <span>Reset Tags</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleClearAllTags}
-                    className={cn(
-                      'px-2.5 py-1 rounded-md border text-[10px] font-mono font-medium transition-colors cursor-pointer opacity-70 hover:opacity-100',
-                      isDark ? 'border-white/10 hover:bg-white/5 text-stone-300' : 'border-black/10 hover:bg-black/5 text-stone-700'
-                    )}
-                    title="Remove all tags for gallery-only upload"
-                  >
-                    Clear All Tags
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Queue Items List */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
-              {importQueue.map((item) => {
-                const isVid = item.kind === 'video'
-                return (
-                  <div
-                    key={item.id}
-                    className={cn(
-                      'p-3.5 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center gap-3.5 transition-all',
-                      isDark ? 'border-white/10 bg-[#16161D]' : 'border-black/10 bg-white shadow-xs'
-                    )}
-                  >
-                    {/* Thumbnail Preview */}
-                    <div className="relative size-16 sm:size-18 rounded-lg overflow-hidden border border-white/10 bg-black/60 shrink-0 flex items-center justify-center">
-                      {isVid ? (
-                        <video src={item.previewUrl} className="size-full object-cover" />
-                      ) : (
-                        <img src={item.previewUrl} alt="" className="size-full object-cover" />
-                      )}
-                      <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-black/80 font-mono text-[8px] font-bold text-stone-300">
-                        {isVid ? 'VID' : 'IMG'}
-                      </span>
-                    </div>
-
-                    {/* Fields Column */}
-                    <div className="flex-1 min-w-0 space-y-2 w-full">
-                      {/* Filename & Size header */}
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-bold truncate max-w-[280px]" title={item.file.name}>
-                          {item.file.name}
-                        </span>
-                        <span className="text-[10px] font-mono opacity-50 shrink-0">
-                          {(item.file.size / (1024 * 1024)).toFixed(2)} MB
-                        </span>
-                      </div>
-
-                      {/* Tag Input & Folder */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {/* Changeable Tag Input */}
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold uppercase tracking-wider text-amber-500 flex items-center justify-between">
-                            <span>Reference Tag (@TAG)</span>
-                            {item.tag && (
-                              <button
-                                type="button"
-                                onClick={() => updateQueueItem(item.id, { tag: '', name: item.file.name.replace(/\.[^/.]+$/, '') })}
-                                className="text-[9px] text-stone-400 hover:text-white cursor-pointer lowercase"
-                              >
-                                clear tag
-                              </button>
-                            )}
-                          </label>
-                          <div className="relative flex items-center">
-                            <span className="absolute left-2.5 font-mono font-bold text-amber-500 text-xs">@</span>
-                            <input
-                              type="text"
-                              value={item.tag}
-                              onChange={(e) => {
-                                const clean = e.target.value
-                                  .replace(/^@+/, '')
-                                  .replace(/[^A-Za-z0-9_]/g, '_')
-                                  .toUpperCase()
-                                updateQueueItem(item.id, {
-                                  tag: clean,
-                                  name: (!item.name || item.name.startsWith('@'))
-                                    ? (clean ? `@${clean}` : item.file.name.replace(/\.[^/.]+$/, ''))
-                                    : item.name,
-                                })
-                              }}
-                              placeholder="TAG_NAME (e.g. XERATH_V1)"
-                              className={cn(
-                                'w-full pl-7 pr-2.5 py-1.5 text-xs font-mono font-bold uppercase rounded-lg border outline-none focus:border-amber-500',
-                                isDark ? 'border-white/15 bg-black/50 text-white placeholder:text-stone-600' : 'border-black/15 bg-stone-50 text-stone-900 placeholder:text-stone-400'
-                              )}
-                            />
-                          </div>
-                        </div>
-
-                        {/* Folder Selector */}
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold uppercase tracking-wider opacity-60">
-                            Folder
-                          </label>
-                          <select
-                            value={item.folder}
-                            onChange={(e) => updateQueueItem(item.id, { folder: e.target.value })}
-                            className={cn(
-                              'w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border outline-none cursor-pointer focus:border-amber-500',
-                              isDark ? 'border-white/15 bg-black/50 text-white' : 'border-black/15 bg-stone-50 text-stone-900'
-                            )}
-                          >
-                            <option value="">📁 (No Folder / Root)</option>
-                            {folders.map((f) => (
-                              <option key={f} value={f}>📁 {f}</option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      {/* Quick Tags Suggestions (if available) */}
-                      {availableTags && availableTags.length > 0 && (
-                        <div className="flex items-center gap-1.5 overflow-x-auto pt-0.5">
-                          <span className="text-[9px] font-mono opacity-50 shrink-0">Tags:</span>
-                          {availableTags.slice(0, 6).map((tg) => (
-                            <button
-                              key={tg}
-                              type="button"
-                              onClick={() => updateQueueItem(item.id, { tag: tg, name: `@${tg}` })}
-                              className={cn(
-                                'px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border transition-colors cursor-pointer shrink-0',
-                                item.tag === tg
-                                  ? 'bg-amber-500 text-black border-amber-500'
-                                  : isDark
-                                    ? 'border-white/10 bg-white/5 text-stone-300 hover:text-white'
-                                    : 'border-black/10 bg-black/5 text-stone-700 hover:text-black'
-                              )}
-                            >
-                              @{tg}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Remove Action Button */}
-                    <button
-                      type="button"
-                      disabled={isUploading}
-                      onClick={() => removeQueueItem(item.id)}
-                      className="p-1.5 text-stone-400 hover:text-red-400 rounded-lg hover:bg-red-500/10 transition-colors cursor-pointer shrink-0 self-start sm:self-center"
-                      title="Remove from import"
-                    >
-                      <Trash2 className="size-4" />
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-
-            {/* Modal Footer */}
-            <div
-              className={cn(
-                'px-5 py-3 border-t flex items-center justify-between gap-3 shrink-0',
-                isDark ? 'border-white/10 bg-[#16161D]' : 'border-black/10 bg-stone-100'
-              )}
-            >
-              <div className="text-xs font-mono opacity-70">
-                {isUploading && uploadProgress ? (
-                  <div className="flex items-center gap-2 text-amber-500 font-bold">
-                    <Loader2 className="size-3.5 animate-spin" />
-                    <span>Uploading {uploadProgress.current} of {uploadProgress.total}...</span>
-                  </div>
-                ) : (
-                  <span>
-                    {importQueue.filter((x) => Boolean(x.tag)).length} of {importQueue.length} will be tagged
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={isUploading}
-                  onClick={handleCloseImportModal}
-                  className={cn(
-                    'px-3.5 py-1.5 text-xs font-mono font-bold rounded-xl border transition-colors cursor-pointer disabled:opacity-40',
-                    isDark ? 'border-white/10 text-stone-300 hover:bg-white/5' : 'border-black/10 text-stone-700 hover:bg-black/5'
-                  )}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isUploading || importQueue.length === 0}
-                  onClick={handleExecuteImport}
-                  className="flex items-center gap-2 px-4 py-1.5 text-xs font-mono font-bold rounded-xl bg-amber-500 text-black hover:bg-amber-400 transition-all shadow-md cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isUploading ? (
-                    <>
-                      <Loader2 className="size-3.5 animate-spin" />
-                      <span>Importing...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Check className="size-3.5" />
-                      <span>
-                        {importQueue.length === 1
-                          ? 'Import Asset'
-                          : `Import All (${importQueue.length}) Assets`}
-                      </span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Custom Delete Confirmation Modal Dialog */}
-      {deleteTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs animate-in fade-in duration-150"
-          onClick={() => setDeleteTarget(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={cn(
-              'w-full max-w-md rounded-2xl border p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-150 flex flex-col gap-4 font-sans',
-              isDark ? 'border-white/10 bg-[#16161D] text-white' : 'border-black/10 bg-white text-stone-900'
-            )}
-          >
-            {/* Header with Danger Icon */}
-            <div className="flex items-start gap-3.5">
-              <div className="size-11 rounded-xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-500 shrink-0">
-                <Trash2 className="size-5" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <h3 className="font-bold text-base tracking-tight leading-snug">
-                  {deleteTarget.type === 'folder'
-                    ? 'Delete Folder'
-                    : deleteTarget.type === 'reference'
-                      ? 'Delete Script Reference'
-                      : 'Delete Asset'}
-                </h3>
-                <p className="text-xs text-stone-400 mt-1 leading-relaxed">
-                  {deleteTarget.type === 'folder'
-                    ? `Are you sure you want to delete the empty folder "${deleteTarget.name}"?`
-                    : deleteTarget.type === 'reference'
-                      ? `Are you sure you want to delete @${deleteTarget.tag}? This reference will no longer be auto-attached when @${deleteTarget.tag} is mentioned in prompts.`
-                      : `Are you sure you want to permanently delete this asset? It will be removed from your project media library and Bunny CDN.`}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(null)}
-                className="p-1 text-stone-400 hover:text-white rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-
-            {/* Target Item Preview Box */}
-            {(deleteTarget.url || deleteTarget.type === 'folder') && (
-              <div
-                className={cn(
-                  'flex items-center gap-3 p-3 rounded-xl border',
-                  isDark ? 'border-white/10 bg-black/40' : 'border-black/10 bg-stone-50'
-                )}
-              >
-                {deleteTarget.type === 'folder' ? (
-                  <div className="size-12 rounded-lg bg-amber-500/15 flex items-center justify-center text-amber-500 shrink-0">
-                    <Folder className="size-6" />
-                  </div>
-                ) : deleteTarget.url ? (
-                  <div className="size-12 rounded-lg overflow-hidden bg-black shrink-0 border border-inherit">
-                    {deleteTarget.kind === 'video' ? (
-                      <video src={deleteTarget.url} className="size-full object-cover" muted />
-                    ) : (
-                      <img src={deleteTarget.url} alt="" className="size-full object-cover" />
-                    )}
-                  </div>
-                ) : null}
-
-                <div className="flex-1 min-w-0">
-                  <div className="font-bold text-xs truncate">{deleteTarget.name}</div>
-                  <div className="flex items-center gap-2 mt-1">
-                    {deleteTarget.tag && (
-                      <span className="font-mono text-[10px] font-bold text-amber-400 bg-amber-500/15 px-1.5 py-0.5 rounded border border-amber-500/30">
-                        @{deleteTarget.tag}
-                      </span>
-                    )}
-                    {deleteTarget.folder && (
-                      <span className="text-[10px] font-mono text-stone-400">
-                        📁 {deleteTarget.folder}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Dialog Action Buttons */}
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-inherit">
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(null)}
-                className={cn(
-                  'px-4 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer',
-                  isDark ? 'border-white/10 hover:bg-white/5 text-stone-300' : 'border-black/10 hover:bg-black/5 text-stone-700'
-                )}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                autoFocus
-                onClick={handleConfirmDelete}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-500 text-white transition-all flex items-center gap-1.5 shadow-md shadow-red-950/40 cursor-pointer"
-              >
-                <Trash2 className="size-3.5" />
-                <span>Delete Permanently</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <AssetDeleteModal
+        theme={theme}
+        deleteTarget={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   )
 }

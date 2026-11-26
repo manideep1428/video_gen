@@ -222,33 +222,36 @@ export async function POST(request: Request) {
     } catch {
       allFiles = []
     }
-    const synced: Array<{ tag: string; label: string; url: string; replaced: boolean }> = []
+    const validRefFiles = allFiles.filter((f) => !f.isDirectory)
+    const syncedResults = await Promise.all(
+      validRefFiles.map(async (f) => {
+        const baseName = f.name.replace(/\.[^/.]+$/, '')
+        const tag = normalizeTag(baseName)
+        if (!tag) return null
 
-    for (const f of allFiles) {
-      if (f.isDirectory) continue
-      const baseName = f.name.replace(/\.[^/.]+$/, '')
-      const tag = normalizeTag(baseName)
-      if (!tag) continue
+        const label = labelForTag(tag)
+        const res = await client.mutation(api.references.saveBunny, {
+          projectId,
+          tag,
+          label,
+          externalUrl: f.url,
+          bunnyPath: f.path,
+          mimeType: f.name.endsWith('.png') ? 'image/png' : 'image/jpeg',
+          size: f.size,
+          source: 'upload',
+        })
 
-      const label = labelForTag(tag)
-      const res = await client.mutation(api.references.saveBunny, {
-        projectId,
-        tag,
-        label,
-        externalUrl: f.url,
-        bunnyPath: f.path,
-        mimeType: f.name.endsWith('.png') ? 'image/png' : 'image/jpeg',
-        size: f.size,
-        source: 'upload',
+        return {
+          tag,
+          label,
+          url: f.url,
+          replaced: res.replaced,
+        }
       })
-
-      synced.push({
-        tag,
-        label,
-        url: f.url,
-        replaced: res.replaced,
-      })
-    }
+    )
+    const synced = syncedResults.filter(
+      (item): item is { tag: string; label: string; url: string; replaced: boolean } => item !== null
+    )
 
     return NextResponse.json({
       success: true,

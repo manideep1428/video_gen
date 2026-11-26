@@ -6,6 +6,9 @@ const nextConfig = {
   images: {
     unoptimized: true,
   },
+  experimental: {
+    optimizePackageImports: ['lucide-react', '@base-ui/react'],
+  },
   async rewrites() {
     return [
       {
